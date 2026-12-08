@@ -428,6 +428,9 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
     const disposition = isDangerous
       ? `attachment; filename="${safeDownloadName(fileName)}"`
       : `inline; filename="${safeDownloadName(fileName)}"`;
+    const csp = isDangerous
+      ? "sandbox; default-src 'none';"
+      : "default-src 'none'; media-src 'self' data: blob:; img-src 'self' data: blob:; style-src 'unsafe-inline';";
 
     if (request.method === "HEAD") {
       const headers = new Headers({
@@ -436,7 +439,7 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
         "Cache-Control": cacheControl,
         "Content-Disposition": disposition,
         "X-Content-Type-Options": "nosniff",
-        "Content-Security-Policy": "sandbox; default-src 'none'; media-src 'self'; img-src 'self';",
+        "Content-Security-Policy": csp,
       });
       if (fileSize) headers.set("Content-Length", fileSize);
       return new Response(null, { status: 200, headers });
@@ -453,7 +456,7 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
       "Cache-Control": cacheControl,
       "Content-Disposition": disposition,
       "X-Content-Type-Options": "nosniff",
-      "Content-Security-Policy": "sandbox; default-src 'none'; media-src 'self'; img-src 'self';",
+      "Content-Security-Policy": csp,
     });
     const contentLength = driveRes.headers.get("Content-Length") || fileSize;
     if (contentLength) headers.set("Content-Length", contentLength);
