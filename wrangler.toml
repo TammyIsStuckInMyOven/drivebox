@@ -1,0 +1,10 @@
+name = "drivebox"
+main = "src/index.ts"
+compatibility_date = "2025-04-01"
+
+[vars]
+SITE_NAME = "drivebox"
+
+[[kv_namespaces]]
+binding = "LINKS"
+id = "58f720a8cb1a4d25bd6a96f05eb0ee1e"

@@ -1,0 +1,1110 @@
+export function renderHomeHtml(siteName: string, origin: string): string {
+  const safeName = siteName.replace(/[<>&"]/g, "");
+  return `<!doctype html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${safeName}</title>
+  <script>
+    (function () {
+      try {
+        if (localStorage.getItem("db_theme") === "light") {
+          document.documentElement.classList.remove("dark");
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <style>
+    :root {
+      --bg: #ffffff;
+      --fg: #18181b;
+      --muted: #71717a;
+      --subtle: #a1a1aa;
+      --border: #e4e4e7;
+      --hover: #f4f4f5;
+      --accent: #18181b;
+      --accent-fg: #fafafa;
+      --ok: #16a34a;
+      --danger: #dc2626;
+    }
+    html.dark {
+      --bg: #09090b;
+      --fg: #f4f4f5;
+      --muted: #a1a1aa;
+      --subtle: #52525b;
+      --border: #27272a;
+      --hover: #18181b;
+      --accent: #f4f4f5;
+      --accent-fg: #09090b;
+      --ok: #4ade80;
+      --danger: #f87171;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--fg);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    main {
+      max-width: 576px;
+      margin: 0 auto;
+      padding: 64px 24px 96px;
+    }
+    header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .head-actions {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+    .unlocked-pill {
+      display: none;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .unlocked-pill.show {
+      display: inline-flex;
+      animation: fadeIn 0.35s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--ok);
+    }
+    h1 { font-size: 18px; font-weight: 500; letter-spacing: -0.01em; }
+    .sub { font-size: 13px; color: var(--muted); margin-top: 2px; }
+    .text-btn {
+      background: none;
+      border: none;
+      color: var(--muted);
+      font-size: 12px;
+      cursor: pointer;
+      padding: 0;
+      transition: color 0.12s ease;
+    }
+    .text-btn:hover { color: var(--fg); }
+
+    /* Lock gate */
+    .gate {
+      margin-top: 32px;
+      transition: opacity 0.25s ease, transform 0.25s ease;
+    }
+    .gate.unlocking {
+      opacity: 0;
+      transform: translateY(-6px) scale(0.985);
+      pointer-events: none;
+    }
+    .gate.hidden { display: none; }
+    .row {
+      display: flex;
+      gap: 8px;
+    }
+    input[type="password"],
+    input[type="text"],
+    select,
+    textarea {
+      background: transparent;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 11px;
+      color: var(--fg);
+      font-size: 13px;
+      font-family: inherit;
+      outline: none;
+      transition: border-color 0.15s ease;
+    }
+    input:focus, select:focus, textarea:focus { border-color: var(--muted); }
+    input.err-border { border-color: var(--danger); }
+    input[type="password"] { flex: 1; padding: 9px 12px; }
+    select { background: var(--bg); cursor: pointer; }
+    .btn {
+      background: var(--accent);
+      color: var(--accent-fg);
+      border: none;
+      border-radius: 6px;
+      padding: 9px 16px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: opacity 0.12s ease, transform 0.1s ease;
+    }
+    .btn:hover { opacity: 0.88; }
+    .btn:active { transform: scale(0.98); }
+    .btn:disabled { opacity: 0.55; cursor: default; }
+    .gate-msg {
+      margin-top: 10px;
+      font-size: 12px;
+      color: var(--muted);
+      min-height: 18px;
+    }
+    .gate-msg.err { color: var(--danger); }
+    .gate-msg.ok { color: var(--ok); }
+
+    @keyframes shake {
+      0%, 100% { transform: translateX(0); }
+      20% { transform: translateX(-6px); }
+      40% { transform: translateX(6px); }
+      60% { transform: translateX(-4px); }
+      80% { transform: translateX(4px); }
+    }
+    .shake { animation: shake 0.34s cubic-bezier(0.36, 0.07, 0.19, 0.97) both; }
+
+    @keyframes revealUp {
+      from { opacity: 0; transform: translateY(12px); filter: blur(4px); }
+      to { opacity: 1; transform: translateY(0); filter: blur(0); }
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
+
+    .workspace { display: none; }
+    .workspace.open {
+      display: block;
+      animation: revealUp 0.45s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+
+    .dropzone {
+      margin-top: 28px;
+      border: 1px dashed var(--border);
+      border-radius: 8px;
+      padding: 40px 20px;
+      text-align: center;
+      cursor: pointer;
+      transition: background 0.14s ease, border-color 0.14s ease, transform 0.14s ease;
+    }
+    .dropzone:hover, .dropzone.drag {
+      background: var(--hover);
+      border-color: var(--muted);
+    }
+    .dropzone.drag { transform: scale(1.01); }
+    .dropzone p { font-size: 14px; color: var(--fg); }
+    .dropzone span { display: block; margin-top: 4px; font-size: 12px; color: var(--muted); }
+
+    /* Compact upload options */
+    .opts {
+      margin-top: 10px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .opts input[type="text"] {
+      flex: 1;
+      min-width: 140px;
+      padding: 6px 10px;
+      font-size: 12px;
+    }
+    .opts select {
+      padding: 6px 10px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .opts .text-btn {
+      margin-left: auto;
+      padding: 4px 2px;
+    }
+
+    /* Inline pastebin box */
+    .paste-box {
+      display: none;
+      margin-top: 12px;
+      animation: revealUp 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    .paste-box.open { display: block; }
+    .paste-box textarea {
+      width: 100%;
+      min-height: 110px;
+      resize: vertical;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.5;
+    }
+    .paste-actions {
+      margin-top: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .paste-actions input {
+      width: 180px;
+      padding: 6px 10px;
+      font-size: 12px;
+    }
+    .paste-actions .btn {
+      padding: 6px 12px;
+      font-size: 12px;
+    }
+
+    .status {
+      margin-top: 14px;
+      font-size: 13px;
+      color: var(--muted);
+      min-height: 20px;
+    }
+    .status.err { color: var(--danger); }
+    .progress-wrap {
+      margin-top: 8px;
+      height: 3px;
+      background: var(--border);
+      border-radius: 2px;
+      overflow: hidden;
+      display: none;
+    }
+    .progress-bar {
+      height: 100%;
+      width: 0%;
+      background: var(--fg);
+      transition: width 0.1s linear;
+    }
+    .result {
+      margin-top: 12px;
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 13px;
+      animation: revealUp 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    .result a {
+      color: var(--fg);
+      text-decoration: none;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .result a:hover { text-decoration: underline; }
+
+    section { margin-top: 40px; }
+    .sec-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+    h2 {
+      font-size: 11px;
+      font-weight: 500;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--subtle);
+    }
+    .search-input {
+      width: 100%;
+      margin-bottom: 10px;
+      padding: 7px 10px;
+      font-size: 12px;
+    }
+    .file-list { list-style: none; }
+    .file-row-wrap {
+      border-radius: 6px;
+    }
+    .file-item {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px 10px;
+      margin: 0 -10px;
+      border-radius: 6px;
+      font-size: 13px;
+      transition: background 0.12s ease;
+    }
+    .file-item:hover { background: var(--hover); }
+    .file-meta {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      flex: 1;
+      min-width: 0;
+    }
+    .file-name {
+      color: var(--fg);
+      text-decoration: none;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .file-name:hover { text-decoration: underline; }
+    .exp-tag {
+      font-size: 11px;
+      color: var(--subtle);
+      flex-shrink: 0;
+    }
+    .file-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-shrink: 0;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .del-btn:hover { color: var(--danger); }
+
+    .preview-pane {
+      display: none;
+      margin: 6px 0 12px;
+      padding: 10px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      animation: fadeIn 0.2s ease both;
+    }
+    .preview-pane.open { display: block; }
+    .preview-pane img,
+    .preview-pane video {
+      max-width: 100%;
+      max-height: 360px;
+      border-radius: 4px;
+      display: block;
+    }
+    .preview-pane pre {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 260px;
+      overflow: auto;
+      color: var(--muted);
+    }
+
+    footer {
+      margin-top: 56px;
+      padding-top: 24px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>${safeName}</h1>
+        <p class="sub" id="quotaSub">Private file host backed by Google Drive</p>
+      </div>
+      <div class="head-actions">
+        <span class="unlocked-pill" id="unlockedPill">
+          <span class="dot"></span>
+          <span id="roleLabel">unlocked</span>
+          <span>&middot;</span>
+          <button type="button" class="text-btn" id="lockBtn">lock</button>
+        </span>
+        <button type="button" class="text-btn" id="themeBtn">light</button>
+      </div>
+    </header>
+
+    <!-- Passphrase Gate -->
+    <form class="gate" id="gateForm">
+      <div class="row" id="gateRow">
+        <input type="password" id="pass" placeholder="Enter passphrase" autocomplete="current-password" autofocus />
+        <button type="submit" class="btn" id="unlockBtn">Unlock</button>
+      </div>
+      <div class="gate-msg" id="gateMsg"></div>
+    </form>
+
+    <!-- Unlocked Upload Workspace -->
+    <div class="workspace" id="workspace">
+      <div class="dropzone" id="dropzone">
+        <p>Drop files here, click to browse, or paste (Ctrl+V)</p>
+        <span>Short links for Discord embeds, ShareX &amp; text pastes</span>
+        <input type="file" id="fileInput" hidden multiple />
+      </div>
+
+      <div class="opts">
+        <input type="text" id="slugInput" placeholder="custom slug (optional)" maxlength="48" />
+        <select id="expirySelect" title="Link expiration">
+          <option value="">permanent</option>
+          <option value="1h">expires in 1h</option>
+          <option value="24h">expires in 24h</option>
+          <option value="7d">expires in 7d</option>
+        </select>
+        <button type="button" class="text-btn" id="pasteToggleBtn">paste text</button>
+      </div>
+
+      <div class="paste-box" id="pasteBox">
+        <textarea id="pasteText" placeholder="Paste text or code snippet here..."></textarea>
+        <div class="paste-actions">
+          <input type="text" id="pasteFilename" placeholder="filename.txt (optional)" />
+          <button type="button" class="btn" id="pasteSubmitBtn">Upload text</button>
+        </div>
+      </div>
+
+      <div class="progress-wrap" id="progWrap"><div class="progress-bar" id="progBar"></div></div>
+      <div class="status" id="status"></div>
+
+      <div class="result" id="result">
+        <a id="resultLink" href="#" target="_blank" rel="noreferrer"></a>
+        <button type="button" class="text-btn" id="copyBtn">copy</button>
+      </div>
+
+      <section id="recentSec">
+        <div class="sec-head">
+          <h2>Recent Uploads</h2>
+          <button type="button" class="text-btn" id="refreshBtn">refresh</button>
+        </div>
+        <input type="text" class="search-input" id="searchInput" placeholder="Filter files..." />
+        <ul class="file-list" id="fileList"></ul>
+      </section>
+
+      <section id="keysSec" style="display:none;">
+        <div class="sec-head">
+          <h2>Access Keys (Admin)</h2>
+          <span class="exp-tag" id="keyMsg"></span>
+        </div>
+        <form class="opts" id="addKeyForm" style="margin-top:0;margin-bottom:12px;">
+          <input type="text" id="keyLabelInput" placeholder="friend name (e.g. sam)" maxlength="24" required />
+          <input type="text" id="keyPassInput" placeholder="passphrase (blank = auto)" maxlength="48" />
+          <button type="submit" class="btn" style="padding:6px 12px;font-size:12px;">Add</button>
+        </form>
+        <ul class="file-list" id="keyList"></ul>
+      </section>
+
+      <footer>
+        <span>${safeName}</span>
+        <button type="button" class="text-btn" id="sharexBtn">download sharex config (.sxcu)</button>
+      </footer>
+    </div>
+  </main>
+
+  <script>
+    const ORIGIN = ${JSON.stringify(origin)};
+    const gateForm = document.getElementById("gateForm");
+    const gateRow = document.getElementById("gateRow");
+    const gateMsg = document.getElementById("gateMsg");
+    const passInput = document.getElementById("pass");
+    const unlockBtn = document.getElementById("unlockBtn");
+    const workspace = document.getElementById("workspace");
+    const unlockedPill = document.getElementById("unlockedPill");
+    const roleLabel = document.getElementById("roleLabel");
+    const quotaSub = document.getElementById("quotaSub");
+    const lockBtn = document.getElementById("lockBtn");
+
+    const dropzone = document.getElementById("dropzone");
+    const fileInput = document.getElementById("fileInput");
+    const slugInput = document.getElementById("slugInput");
+    const expirySelect = document.getElementById("expirySelect");
+    const pasteToggleBtn = document.getElementById("pasteToggleBtn");
+    const pasteBox = document.getElementById("pasteBox");
+    const pasteText = document.getElementById("pasteText");
+    const pasteFilename = document.getElementById("pasteFilename");
+    const pasteSubmitBtn = document.getElementById("pasteSubmitBtn");
+
+    const statusEl = document.getElementById("status");
+    const progWrap = document.getElementById("progWrap");
+    const progBar = document.getElementById("progBar");
+    const resultEl = document.getElementById("result");
+    const resultLink = document.getElementById("resultLink");
+    const copyBtn = document.getElementById("copyBtn");
+    const searchInput = document.getElementById("searchInput");
+    const fileList = document.getElementById("fileList");
+    const refreshBtn = document.getElementById("refreshBtn");
+    const keysSec = document.getElementById("keysSec");
+    const addKeyForm = document.getElementById("addKeyForm");
+    const keyLabelInput = document.getElementById("keyLabelInput");
+    const keyPassInput = document.getElementById("keyPassInput");
+    const keyList = document.getElementById("keyList");
+    const keyMsg = document.getElementById("keyMsg");
+    const themeBtn = document.getElementById("themeBtn");
+    const sharexBtn = document.getElementById("sharexBtn");
+
+    let activePass = "";
+    let activeRole = "friend";
+    let allFiles = [];
+
+    function updateThemeLabel() {
+      themeBtn.textContent = document.documentElement.classList.contains("dark") ? "light" : "dark";
+    }
+    updateThemeLabel();
+    themeBtn.onclick = () => {
+      const dark = document.documentElement.classList.toggle("dark");
+      try { localStorage.setItem("db_theme", dark ? "dark" : "light"); } catch (e) {}
+      updateThemeLabel();
+    };
+
+    function setStatus(msg, isErr) {
+      statusEl.textContent = msg;
+      statusEl.className = isErr ? "status err" : "status";
+    }
+
+    function fmtSize(bytes) {
+      const n = Number(bytes || 0);
+      if (n < 1024) return n + " B";
+      if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
+      if (n < 1073741824) return (n / 1048576).toFixed(1) + " MB";
+      if (n < 1099511627776) return (n / 1073741824).toFixed(2) + " GB";
+      return (n / 1099511627776).toFixed(2) + " TB";
+    }
+
+    function fmtExpiry(ts) {
+      if (!ts) return "";
+      const diff = ts - Date.now();
+      if (diff <= 0) return "expired";
+      const mins = Math.round(diff / 60000);
+      if (mins < 60) return mins + "m left";
+      const hrs = Math.round(mins / 60);
+      if (hrs < 48) return hrs + "h left";
+      return Math.round(hrs / 24) + "d left";
+    }
+
+    function updateQuota(quota) {
+      if (quota && quota.limit > 0) {
+        quotaSub.textContent = fmtSize(quota.usage) + " / " + fmtSize(quota.limit) + " used";
+      }
+    }
+
+    function showResult(url) {
+      resultLink.href = url;
+      resultLink.textContent = url;
+      resultEl.style.display = "flex";
+      setStatus("Uploaded.");
+      navigator.clipboard.writeText(url)
+        .then(() => { copyBtn.textContent = "copied"; })
+        .catch(() => { copyBtn.textContent = "copy"; });
+    }
+
+    function isPreviewable(name, mime) {
+      const lower = (name || "").toLowerCase();
+      if ((mime || "").startsWith("image/") || /\.(png|jpe?g|gif|webp)$/.test(lower)) return "image";
+      if ((mime || "").startsWith("video/") || /\.(mp4|mov|webm|m4v)$/.test(lower)) return "video";
+      if ((mime || "").startsWith("text/") || /\.(txt|md|json|js|ts|py|log)$/.test(lower)) return "text";
+      return null;
+    }
+
+    function renderFiles(files) {
+      const q = (searchInput.value || "").trim().toLowerCase();
+      const filtered = q
+        ? files.filter((f) => (f.name || "").toLowerCase().includes(q) || (f.slug || "").toLowerCase().includes(q))
+        : files;
+
+      fileList.innerHTML = "";
+      if (!filtered.length) {
+        fileList.innerHTML = '<li class="sub">' + (q ? "No matching files." : "No files uploaded yet.") + '</li>';
+        return;
+      }
+
+      for (const f of filtered) {
+        const url = f.url;
+        const kind = isPreviewable(f.name, f.mimeType);
+        const exp = fmtExpiry(f.expiresAt);
+        const wrap = document.createElement("li");
+        wrap.className = "file-row-wrap";
+
+        const row = document.createElement("div");
+        row.className = "file-item";
+        row.innerHTML =
+          '<div class="file-meta">' +
+            '<a class="file-name" href="' + url + '" target="_blank" rel="noreferrer"></a>' +
+            (f.uploadedBy ? '<span class="exp-tag">' + f.uploadedBy + '</span>' : '') +
+            (exp ? '<span class="exp-tag">' + exp + '</span>' : '') +
+          '</div>' +
+          '<div class="file-actions">' +
+            '<span>' + fmtSize(f.size) + '</span>' +
+            (kind ? '<button type="button" class="text-btn prev-btn">preview</button>' : '') +
+            '<button type="button" class="text-btn copy-row">copy</button>' +
+            (f.canDelete ? '<button type="button" class="text-btn del-btn">delete</button>' : '') +
+          '</div>';
+        row.querySelector(".file-name").textContent = f.name;
+
+        const previewPane = document.createElement("div");
+        previewPane.className = "preview-pane";
+
+        if (kind) {
+          const prevBtn = row.querySelector(".prev-btn");
+          prevBtn.onclick = async () => {
+            const isOpen = previewPane.classList.toggle("open");
+            prevBtn.textContent = isOpen ? "hide" : "preview";
+            if (isOpen && !previewPane.dataset.loaded) {
+              previewPane.dataset.loaded = "1";
+              if (kind === "image") {
+                const img = document.createElement("img");
+                img.src = url;
+                img.alt = f.name;
+                previewPane.appendChild(img);
+              } else if (kind === "video") {
+                const vid = document.createElement("video");
+                vid.src = url.replace("/f/", "/raw/");
+                vid.controls = true;
+                vid.preload = "metadata";
+                previewPane.appendChild(vid);
+              } else if (kind === "text") {
+                const pre = document.createElement("pre");
+                pre.textContent = "Loading...";
+                previewPane.appendChild(pre);
+                try {
+                  const r = await fetch(url);
+                  const txt = await r.text();
+                  pre.textContent = txt.slice(0, 8000);
+                } catch {
+                  pre.textContent = "Could not load preview.";
+                }
+              }
+            }
+          };
+        }
+
+        row.querySelector(".copy-row").onclick = async (ev) => {
+          await navigator.clipboard.writeText(url);
+          ev.target.textContent = "copied";
+          setTimeout(() => (ev.target.textContent = "copy"), 1200);
+        };
+
+        const delBtn = row.querySelector(".del-btn");
+        if (delBtn) {
+          delBtn.onclick = async () => {
+            const delRes = await fetch("/api/files/" + encodeURIComponent(f.id), {
+              method: "DELETE",
+              headers: { "X-Passphrase": activePass },
+            });
+            if (delRes.ok) {
+              allFiles = allFiles.filter((x) => x.id !== f.id);
+              wrap.remove();
+            }
+          };
+        }
+
+        wrap.appendChild(row);
+        if (kind) wrap.appendChild(previewPane);
+        fileList.appendChild(wrap);
+      }
+    }
+
+    searchInput.oninput = () => renderFiles(allFiles);
+
+    function renderKeys(keys) {
+      keyList.innerHTML = "";
+      if (!keys.length) {
+        keyList.innerHTML = '<li class="sub">No friend keys yet.</li>';
+        return;
+      }
+      for (const k of keys) {
+        const li = document.createElement("li");
+        li.className = "file-item";
+        li.innerHTML =
+          '<div class="file-meta">' +
+            '<span class="file-name"></span>' +
+            '<span class="exp-tag" style="font-family:ui-monospace,monospace;"></span>' +
+          '</div>' +
+          '<div class="file-actions">' +
+            '<button type="button" class="text-btn copy-key">copy</button>' +
+            '<button type="button" class="text-btn del-btn revoke-key">revoke</button>' +
+          '</div>';
+        li.querySelector(".file-name").textContent = k.label;
+        li.querySelector(".exp-tag").textContent = k.pass;
+        li.querySelector(".copy-key").onclick = async (ev) => {
+          await navigator.clipboard.writeText(k.pass);
+          ev.target.textContent = "copied";
+          setTimeout(() => (ev.target.textContent = "copy"), 1200);
+        };
+        li.querySelector(".revoke-key").onclick = async () => {
+          const res = await fetch("/api/keys/" + encodeURIComponent(k.label), {
+            method: "DELETE",
+            headers: { "X-Passphrase": activePass },
+          });
+          if (res.ok) {
+            const data = await res.json();
+            renderKeys(data.keys || []);
+          }
+        };
+        keyList.appendChild(li);
+      }
+    }
+
+    async function loadKeys() {
+      if (activeRole !== "admin") {
+        keysSec.style.display = "none";
+        return;
+      }
+      keysSec.style.display = "block";
+      try {
+        const res = await fetch("/api/keys", { headers: { "X-Passphrase": activePass } });
+        if (!res.ok) return;
+        const data = await res.json();
+        renderKeys(data.keys || []);
+      } catch (e) {}
+    }
+
+    addKeyForm.onsubmit = async (e) => {
+      e.preventDefault();
+      if (activeRole !== "admin") return;
+      keyMsg.textContent = "";
+      const label = keyLabelInput.value.trim();
+      const pass = keyPassInput.value.trim();
+      if (!label) return;
+      try {
+        const res = await fetch("/api/keys", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Passphrase": activePass,
+          },
+          body: JSON.stringify({ label, pass: pass || undefined }),
+        });
+        if (!res.ok) {
+          keyMsg.textContent = await res.text();
+          return;
+        }
+        const data = await res.json();
+        keyLabelInput.value = "";
+        keyPassInput.value = "";
+        renderKeys(data.keys || []);
+        if (data.key && data.key.pass) {
+          try { await navigator.clipboard.writeText(data.key.pass); } catch (e) {}
+          keyMsg.textContent = "added & copied";
+          setTimeout(() => (keyMsg.textContent = ""), 2000);
+        }
+      } catch (err) {
+        keyMsg.textContent = "error";
+      }
+    };
+
+    async function verifyAndUnlock(pass, silent) {
+      if (!pass) return;
+      unlockBtn.disabled = true;
+      unlockBtn.textContent = "...";
+      if (!silent) {
+        gateMsg.textContent = "";
+        gateMsg.className = "gate-msg";
+      }
+
+      try {
+        const res = await fetch("/api/files", { headers: { "X-Passphrase": pass } });
+        if (res.status === 401) {
+          if (!silent) {
+            passInput.classList.add("err-border");
+            gateRow.classList.remove("shake");
+            void gateRow.offsetWidth;
+            gateRow.classList.add("shake");
+            gateMsg.textContent = "Wrong passphrase.";
+            gateMsg.className = "gate-msg err";
+            setTimeout(() => passInput.classList.remove("err-border"), 700);
+          } else {
+            try { localStorage.removeItem("db_pass"); } catch (e) {}
+          }
+          unlockBtn.disabled = false;
+          unlockBtn.textContent = "Unlock";
+          return;
+        }
+        if (!res.ok) {
+          const errTxt = await res.text();
+          gateMsg.textContent = errTxt || "Could not unlock.";
+          gateMsg.className = "gate-msg err";
+          unlockBtn.disabled = false;
+          unlockBtn.textContent = "Unlock";
+          return;
+        }
+
+        const data = await res.json();
+        activePass = pass;
+        activeRole = data.role || "friend";
+        allFiles = data.files || [];
+        roleLabel.textContent = data.label || activeRole;
+        updateQuota(data.quota);
+        try { localStorage.setItem("db_pass", pass); } catch (e) {}
+        renderFiles(allFiles);
+        loadKeys();
+
+        if (silent) {
+          gateForm.classList.add("hidden");
+          workspace.classList.add("open");
+          unlockedPill.classList.add("show");
+        } else {
+          unlockBtn.textContent = "✓";
+          gateMsg.textContent = "Access granted.";
+          gateMsg.className = "gate-msg ok";
+          setTimeout(() => {
+            gateForm.classList.add("unlocking");
+            setTimeout(() => {
+              gateForm.classList.add("hidden");
+              gateForm.classList.remove("unlocking");
+              workspace.classList.add("open");
+              unlockedPill.classList.add("show");
+              unlockBtn.disabled = false;
+              unlockBtn.textContent = "Unlock";
+            }, 240);
+          }, 260);
+        }
+      } catch (err) {
+        gateMsg.textContent = "Network error.";
+        gateMsg.className = "gate-msg err";
+        unlockBtn.disabled = false;
+        unlockBtn.textContent = "Unlock";
+      }
+    }
+
+    gateForm.onsubmit = (e) => {
+      e.preventDefault();
+      verifyAndUnlock(passInput.value.trim(), false);
+    };
+
+    lockBtn.onclick = () => {
+      activePass = "";
+      activeRole = "friend";
+      allFiles = [];
+      passInput.value = "";
+      gateMsg.textContent = "";
+      quotaSub.textContent = "Private file host backed by Google Drive";
+      try { localStorage.removeItem("db_pass"); } catch (e) {}
+      workspace.classList.remove("open");
+      unlockedPill.classList.remove("show");
+      keysSec.style.display = "none";
+      gateForm.classList.remove("hidden");
+      passInput.focus();
+    };
+
+    try {
+      const savedPass = localStorage.getItem("db_pass");
+      if (savedPass) {
+        passInput.value = savedPass;
+        verifyAndUnlock(savedPass, true);
+      }
+    } catch (e) {}
+
+    async function loadRecent() {
+      if (!activePass) return;
+      try {
+        const res = await fetch("/api/files", { headers: { "X-Passphrase": activePass } });
+        if (!res.ok) return;
+        const data = await res.json();
+        allFiles = data.files || [];
+        updateQuota(data.quota);
+        renderFiles(allFiles);
+      } catch (e) {}
+    }
+
+    async function uploadFile(file) {
+      if (!activePass) return;
+      const customSlug = slugInput.value.trim();
+      const expiry = expirySelect.value;
+
+      setStatus("Uploading " + file.name + " (" + fmtSize(file.size) + ")...");
+      progWrap.style.display = "block";
+      progBar.style.width = "0%";
+      resultEl.style.display = "none";
+
+      try {
+        let uploadedUrl = "";
+        if (file.size > 20 * 1024 * 1024) {
+          const initRes = await fetch("/api/upload-session", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Passphrase": activePass,
+            },
+            body: JSON.stringify({
+              name: file.name,
+              mimeType: file.type || "application/octet-stream",
+              size: file.size,
+              slug: customSlug || undefined,
+            }),
+          });
+          if (!initRes.ok) {
+            const t = await initRes.text();
+            throw new Error(t || "Failed to start upload session");
+          }
+          const { uploadUrl } = await initRes.json();
+          const driveData = await new Promise((resolve, reject) => {
+            const xhr = new XMLHttpRequest();
+            xhr.open("PUT", uploadUrl, true);
+            xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
+            xhr.upload.onprogress = (e) => {
+              if (e.lengthComputable) {
+                progBar.style.width = Math.round((e.loaded / e.total) * 100) + "%";
+              }
+            };
+            xhr.onload = () => {
+              if (xhr.status >= 200 && xhr.status < 300) {
+                resolve(JSON.parse(xhr.responseText));
+              } else {
+                reject(new Error("Drive upload failed (" + xhr.status + ")"));
+              }
+            };
+            xhr.onerror = () => reject(new Error("Network error during upload"));
+            xhr.send(file);
+          });
+
+          const regRes = await fetch("/api/register-link", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Passphrase": activePass,
+            },
+            body: JSON.stringify({
+              driveId: driveData.id,
+              name: driveData.name || file.name,
+              mimeType: driveData.mimeType || file.type || "application/octet-stream",
+              size: driveData.size || String(file.size),
+              slug: customSlug || undefined,
+              expiry: expiry || undefined,
+            }),
+          });
+          if (!regRes.ok) throw new Error(await regRes.text());
+          const regData = await regRes.json();
+          uploadedUrl = regData.url;
+        } else {
+          const form = new FormData();
+          form.append("file", file);
+          if (customSlug) form.append("slug", customSlug);
+          if (expiry) form.append("expiry", expiry);
+          const data = await new Promise((resolve, reject) => {
+            const xhr = new XMLHttpRequest();
+            xhr.open("POST", "/api/upload", true);
+            xhr.setRequestHeader("X-Passphrase", activePass);
+            xhr.upload.onprogress = (e) => {
+              if (e.lengthComputable) {
+                progBar.style.width = Math.round((e.loaded / e.total) * 100) + "%";
+              }
+            };
+            xhr.onload = () => {
+              if (xhr.status >= 200 && xhr.status < 300) {
+                resolve(JSON.parse(xhr.responseText));
+              } else {
+                reject(new Error(xhr.responseText || "Upload failed (" + xhr.status + ")"));
+              }
+            };
+            xhr.onerror = () => reject(new Error("Network error"));
+            xhr.send(form);
+          });
+          uploadedUrl = data.url;
+        }
+
+        progBar.style.width = "100%";
+        slugInput.value = "";
+        showResult(uploadedUrl);
+        loadRecent();
+      } catch (err) {
+        setStatus(err.message || "Upload failed", true);
+      } finally {
+        setTimeout(() => { progWrap.style.display = "none"; }, 600);
+      }
+    }
+
+    async function uploadPaste(text, filename) {
+      if (!activePass || !text.trim()) return;
+      setStatus("Uploading text...");
+      resultEl.style.display = "none";
+      try {
+        const res = await fetch("/api/paste", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Passphrase": activePass,
+          },
+          body: JSON.stringify({
+            text,
+            filename: filename || undefined,
+            slug: slugInput.value.trim() || undefined,
+            expiry: expirySelect.value || undefined,
+          }),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        const data = await res.json();
+        slugInput.value = "";
+        pasteText.value = "";
+        pasteFilename.value = "";
+        pasteBox.classList.remove("open");
+        pasteToggleBtn.textContent = "paste text";
+        showResult(data.url);
+        loadRecent();
+      } catch (err) {
+        setStatus(err.message || "Paste upload failed", true);
+      }
+    }
+
+    pasteToggleBtn.onclick = () => {
+      const open = pasteBox.classList.toggle("open");
+      pasteToggleBtn.textContent = open ? "close paste" : "paste text";
+      if (open) pasteText.focus();
+    };
+
+    pasteSubmitBtn.onclick = () => {
+      uploadPaste(pasteText.value, pasteFilename.value.trim());
+    };
+
+    async function handleFiles(files) {
+      for (const f of Array.from(files)) {
+        await uploadFile(f);
+      }
+    }
+
+    dropzone.onclick = () => fileInput.click();
+    fileInput.onchange = (e) => {
+      if (e.target.files.length) handleFiles(e.target.files);
+      fileInput.value = "";
+    };
+    dropzone.ondragover = (e) => { e.preventDefault(); dropzone.classList.add("drag"); };
+    dropzone.ondragleave = () => dropzone.classList.remove("drag");
+    dropzone.ondrop = (e) => {
+      e.preventDefault();
+      dropzone.classList.remove("drag");
+      if (e.dataTransfer.files.length) handleFiles(e.dataTransfer.files);
+    };
+
+    window.addEventListener("paste", (e) => {
+      if (!activePass) return;
+      const tag = (document.activeElement && document.activeElement.tagName) || "";
+      const isTyping = tag === "INPUT" || tag === "TEXTAREA";
+      const files = e.clipboardData && e.clipboardData.files;
+      if (files && files.length) {
+        handleFiles(files);
+        return;
+      }
+      if (!isTyping) {
+        const text = e.clipboardData && e.clipboardData.getData("text/plain");
+        if (text && text.trim()) {
+          uploadPaste(text, "");
+        }
+      }
+    });
+
+    copyBtn.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(resultLink.href);
+        copyBtn.textContent = "copied";
+        setTimeout(() => (copyBtn.textContent = "copy"), 1500);
+      } catch (e) {}
+    };
+
+    refreshBtn.onclick = loadRecent;
+
+    sharexBtn.onclick = () => {
+      const cfg = {
+        Version: "16.1.0",
+        Name: ${JSON.stringify(safeName)},
+        DestinationType: "ImageUploader, FileUploader",
+        RequestMethod: "POST",
+        RequestURL: ORIGIN + "/api/upload",
+        Headers: { "X-Passphrase": activePass || "YOUR_PASSPHRASE" },
+        Body: "MultipartFormData",
+        FileFormName: "file",
+        URL: "{json:url}",
+      };
+      const blob = new Blob([JSON.stringify(cfg, null, 2)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "drivebox.sxcu";
+      a.click();
+    };
+  </script>
+</body>
+</html>`;
+}

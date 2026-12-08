@@ -1,0 +1,671 @@
+import {
+  Env,
+  createResumableUploadSession,
+  deleteFile,
+  fetchFileStream,
+  getFileMetadata,
+  getStorageQuota,
+  listFolderFiles,
+  uploadFileDirectly,
+} from "./drive";
+import { renderHomeHtml } from "./ui";
+
+type AuthRole = "admin" | "friend";
+
+interface AuthResult {
+  role: AuthRole;
+  label: string;
+}
+
+interface LinkRecord {
+  driveId: string;
+  name: string;
+  mimeType: string;
+  size?: string;
+  expiresAt?: number;
+  uploadedBy?: string;
+}
+
+const EXT_MIME: Record<string, string> = {
+  ".mp4": "video/mp4",
+  ".m4v": "video/mp4",
+  ".mov": "video/mp4",
+  ".webm": "video/webm",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".mp3": "audio/mpeg",
+  ".ogg": "audio/ogg",
+  ".wav": "audio/wav",
+  ".pdf": "application/pdf",
+  ".txt": "text/plain; charset=utf-8",
+  ".md": "text/plain; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+};
+
+const EXPIRY_TTL: Record<string, number> = {
+  "1h": 3600,
+  "24h": 86400,
+  "7d": 604800,
+};
+
+interface FriendKey {
+  label: string;
+  pass: string;
+}
+
+const KEYS_KV_KEY = "config:friends";
+
+function parseEnvFriends(raw: string | undefined): FriendKey[] {
+  const out: FriendKey[] = [];
+  for (const entry of (raw || "").split(",")) {
+    const trimmed = entry.trim();
+    if (!trimmed) continue;
+    const colonIdx = trimmed.indexOf(":");
+    if (colonIdx > 0) {
+      const label = trimmed.slice(0, colonIdx).trim();
+      const pass = trimmed.slice(colonIdx + 1).trim();
+      if (label && pass) out.push({ label, pass });
+    } else {
+      out.push({ label: "friend", pass: trimmed });
+    }
+  }
+  return out;
+}
+
+async function getFriendKeys(env: Env): Promise<FriendKey[]> {
+  const stored = await env.LINKS.get(KEYS_KV_KEY);
+  if (stored !== null) {
+    try {
+      return JSON.parse(stored) as FriendKey[];
+    } catch {
+      return [];
+    }
+  }
+  // Seed KV from env.FRIEND_PASSPHRASES on first use
+  const seeded = parseEnvFriends(env.FRIEND_PASSPHRASES);
+  if (seeded.length > 0) {
+    await env.LINKS.put(KEYS_KV_KEY, JSON.stringify(seeded));
+  }
+  return seeded;
+}
+
+async function saveFriendKeys(env: Env, keys: FriendKey[]): Promise<void> {
+  await env.LINKS.put(KEYS_KV_KEY, JSON.stringify(keys));
+}
+
+async function authenticate(req: Request, env: Env): Promise<AuthResult | null> {
+  const provided = (req.headers.get("X-Passphrase") || "").trim();
+  if (!provided) return null;
+
+  const adminPass = (env.UPLOAD_PASSPHRASE || "").trim();
+  if (adminPass && provided === adminPass) {
+    return { role: "admin", label: "admin" };
+  }
+
+  const friends = await getFriendKeys(env);
+  for (const f of friends) {
+    if (f.pass && provided === f.pass) {
+      return { role: "friend", label: f.label };
+    }
+  }
+
+  return null;
+}
+
+function extractExtension(filename: string): string {
+  const dot = filename.lastIndexOf(".");
+  if (dot <= 0) return "";
+  const ext = filename.slice(dot).toLowerCase().replace(/[^.a-z0-9]/g, "");
+  return ext.length <= 10 ? ext : "";
+}
+
+function resolveMimeType(filename: string, driveMime?: string | null): string {
+  const ext = extractExtension(filename);
+  if (ext && EXT_MIME[ext]) return EXT_MIME[ext];
+  if (driveMime && driveMime !== "application/octet-stream") return driveMime;
+  return "application/octet-stream";
+}
+
+function sanitizeSlug(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 48);
+}
+
+function randomSlug(length = 6): string {
+  const chars = "abcdefghjkmnpqrstuvwxyz23456789";
+  const bytes = new Uint8Array(length);
+  crypto.getRandomValues(bytes);
+  let out = "";
+  for (let i = 0; i < length; i++) {
+    out += chars[bytes[i] % chars.length];
+  }
+  return out;
+}
+
+async function registerShortLink(
+  env: Env,
+  opts: {
+    driveId: string;
+    name: string;
+    mimeType: string;
+    size?: string;
+    customSlug?: string;
+    expiry?: string;
+    uploadedBy?: string;
+  }
+): Promise<{ slug: string; expiresAt?: number }> {
+  let slug = opts.customSlug ? sanitizeSlug(opts.customSlug) : "";
+  if (slug) {
+    const existing = await env.LINKS.get(`s:${slug}`);
+    if (existing) {
+      throw new Error(`Slug "${slug}" is already taken.`);
+    }
+  } else {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const candidate = randomSlug(6);
+      const exists = await env.LINKS.get(`s:${candidate}`);
+      if (!exists) {
+        slug = candidate;
+        break;
+      }
+    }
+    if (!slug) slug = randomSlug(8);
+  }
+
+  const ttl = opts.expiry && EXPIRY_TTL[opts.expiry] ? EXPIRY_TTL[opts.expiry] : undefined;
+  const expiresAt = ttl ? Date.now() + ttl * 1000 : undefined;
+
+  const record: LinkRecord = {
+    driveId: opts.driveId,
+    name: opts.name,
+    mimeType: opts.mimeType,
+    size: opts.size,
+    expiresAt,
+    uploadedBy: opts.uploadedBy,
+  };
+
+  const putOpts = ttl ? { expirationTtl: ttl } : undefined;
+  await env.LINKS.put(`s:${slug}`, JSON.stringify(record), putOpts);
+  await env.LINKS.put(
+    `d:${opts.driveId}`,
+    JSON.stringify({ slug, expiresAt, uploadedBy: opts.uploadedBy }),
+    putOpts
+  );
+
+  return { slug, expiresAt };
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function json(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8" },
+  });
+}
+
+export default {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    try {
+      return await handleRequest(request, env, ctx);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return new Response(`Error: ${msg}`, {
+        status: 500,
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
+      });
+    }
+  },
+};
+
+async function handleRequest(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  const url = new URL(request.url);
+  const { pathname } = url;
+
+  // 1. Minimal upload UI
+  if (request.method === "GET" && pathname === "/") {
+    return new Response(renderHomeHtml(env.SITE_NAME || "drivebox", url.origin), {
+      headers: { "Content-Type": "text/html; charset=utf-8" },
+    });
+  }
+
+  // 2. Direct file serving: GET /f/<slug-or-id>.<ext> or /raw/<slug-or-id>.<ext>
+  if (
+    (request.method === "GET" || request.method === "HEAD") &&
+    (pathname.startsWith("/f/") || pathname.startsWith("/raw/"))
+  ) {
+    const isRaw = pathname.startsWith("/raw/");
+    const prefixLen = isRaw ? 5 : 3;
+    const rawSegment = pathname.slice(prefixLen).split("/")[0];
+    const keyPart = rawSegment.split(".")[0];
+    if (!keyPart || !/^[a-zA-Z0-9_-]{2,128}$/.test(keyPart)) {
+      return new Response("Not found", { status: 404 });
+    }
+
+    const rangeHeader = request.headers.get("Range");
+    const ua = request.headers.get("User-Agent") || "";
+    const isDiscordBot = /Discordbot/i.test(ua);
+
+    // Resolve short slug from KV first; fall back to direct Drive ID for backwards compatibility
+    let driveId = keyPart;
+    let fileName = rawSegment;
+    let driveMime: string | undefined;
+    let fileSize: string | undefined;
+    let isExpiring = false;
+
+    const kvRaw = await env.LINKS.get(`s:${keyPart.toLowerCase()}`);
+    if (kvRaw) {
+      const rec = JSON.parse(kvRaw) as LinkRecord;
+      if (rec.expiresAt && Date.now() > rec.expiresAt) {
+        return new Response("Link expired", { status: 410 });
+      }
+      driveId = rec.driveId;
+      fileName = rec.name || rawSegment;
+      driveMime = rec.mimeType;
+      fileSize = rec.size;
+      isExpiring = Boolean(rec.expiresAt);
+    } else if (keyPart.length < 15) {
+      // Short slug not found in KV (expired or invalid)
+      return new Response("Not found", { status: 404 });
+    }
+
+    // Check Cloudflare edge cache for non-range, non-expiring, non-bot-embed requests
+    const cache = caches.default;
+    const cacheKey = new Request(url.toString(), { method: "GET" });
+    if (!isExpiring && !rangeHeader && request.method === "GET" && (!isDiscordBot || isRaw)) {
+      const cached = await cache.match(cacheKey);
+      if (cached) return cached;
+    }
+
+    // Verify file exists in Drivebox folder if not from KV or if metadata is missing
+    if (!kvRaw || !fileSize) {
+      const meta = await getFileMetadata(env, driveId);
+      if (!meta) {
+        return new Response("Not found", { status: 404 });
+      }
+      fileName = meta.name || fileName;
+      driveMime = meta.mimeType;
+      fileSize = meta.size;
+    }
+
+    const contentType = resolveMimeType(fileName, driveMime);
+
+    // Serve OpenGraph video embed HTML to Discordbot on /f/ video links
+    if (!isRaw && isDiscordBot && contentType.startsWith("video/")) {
+      const rawUrl = `${url.origin}/raw/${keyPart}${extractExtension(fileName)}`;
+      const title = escapeHtml(fileName || "video");
+      const html = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta property="og:site_name" content="${escapeHtml(env.SITE_NAME || "drivebox")}" />
+  <meta property="og:title" content="${title}" />
+  <meta property="og:type" content="video.other" />
+  <meta property="og:url" content="${escapeHtml(url.toString())}" />
+  <meta property="og:video" content="${escapeHtml(rawUrl)}" />
+  <meta property="og:video:url" content="${escapeHtml(rawUrl)}" />
+  <meta property="og:video:secure_url" content="${escapeHtml(rawUrl)}" />
+  <meta property="og:video:type" content="${escapeHtml(contentType)}" />
+  <meta property="og:video:width" content="1280" />
+  <meta property="og:video:height" content="720" />
+  <meta name="twitter:card" content="player" />
+  <meta name="twitter:player:stream" content="${escapeHtml(rawUrl)}" />
+  <meta name="twitter:player:stream:content_type" content="${escapeHtml(contentType)}" />
+</head>
+<body></body>
+</html>`;
+      return new Response(request.method === "HEAD" ? null : html, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": isExpiring ? "no-store" : "public, max-age=3600",
+        },
+      });
+    }
+
+    const cacheControl = isExpiring
+      ? "no-store"
+      : "public, max-age=31536000, immutable";
+
+    if (request.method === "HEAD") {
+      const headers = new Headers({
+        "Content-Type": contentType,
+        "Accept-Ranges": "bytes",
+        "Cache-Control": cacheControl,
+        "Content-Disposition": `inline; filename="${fileName.replace(/"/g, "")}"`,
+      });
+      if (fileSize) headers.set("Content-Length", fileSize);
+      return new Response(null, { status: 200, headers });
+    }
+
+    const driveRes = await fetchFileStream(env, driveId, rangeHeader);
+    if (!driveRes.ok && driveRes.status !== 206) {
+      return new Response("Not found", { status: driveRes.status === 404 ? 404 : 502 });
+    }
+
+    const headers = new Headers({
+      "Content-Type": contentType,
+      "Accept-Ranges": "bytes",
+      "Cache-Control": cacheControl,
+      "Content-Disposition": `inline; filename="${fileName.replace(/"/g, "")}"`,
+    });
+    const contentLength = driveRes.headers.get("Content-Length") || fileSize;
+    if (contentLength) headers.set("Content-Length", contentLength);
+    const contentRange = driveRes.headers.get("Content-Range");
+    if (contentRange) headers.set("Content-Range", contentRange);
+
+    const response = new Response(driveRes.body, {
+      status: driveRes.status,
+      headers,
+    });
+
+    const sizeNum = Number(fileSize || 0);
+    if (!isExpiring && !rangeHeader && driveRes.status === 200 && sizeNum > 0 && sizeNum <= 50 * 1024 * 1024) {
+      ctx.waitUntil(cache.put(cacheKey, response.clone()));
+    }
+
+    return response;
+  }
+
+  // 3. Authenticated upload (ShareX / curl / <=20 MB browser files)
+  if (request.method === "POST" && pathname === "/api/upload") {
+    const auth = await authenticate(request, env);
+    if (!auth) return new Response("Unauthorized", { status: 401 });
+
+    const contentType = request.headers.get("Content-Type") || "";
+    if (!contentType.includes("multipart/form-data")) {
+      return new Response("Expected multipart/form-data with 'file' field", { status: 400 });
+    }
+
+    const formData = await request.formData();
+    const file = formData.get("file");
+    if (!file || typeof file === "string") {
+      return new Response("Missing 'file' field", { status: 400 });
+    }
+
+    const customSlug = String(formData.get("slug") || "").trim() || undefined;
+    const expiry = String(formData.get("expiry") || "").trim() || undefined;
+
+    const uploaded = await uploadFileDirectly(env, {
+      name: file.name || "upload.bin",
+      mimeType: file.type || "application/octet-stream",
+      body: await file.arrayBuffer(),
+      size: file.size,
+    });
+
+    const { slug, expiresAt } = await registerShortLink(env, {
+      driveId: uploaded.id,
+      name: uploaded.name,
+      mimeType: uploaded.mimeType,
+      size: uploaded.size,
+      customSlug,
+      expiry,
+      uploadedBy: auth.label,
+    });
+
+    const directUrl = `${url.origin}/f/${slug}${extractExtension(uploaded.name)}`;
+    return json({
+      id: uploaded.id,
+      slug,
+      name: uploaded.name,
+      size: uploaded.size,
+      expiresAt,
+      url: directUrl,
+    });
+  }
+
+  // 4. Instant text / code paste ("Pastebin mode")
+  if (request.method === "POST" && pathname === "/api/paste") {
+    const auth = await authenticate(request, env);
+    if (!auth) return new Response("Unauthorized", { status: 401 });
+
+    const body = (await request.json()) as {
+      text?: string;
+      filename?: string;
+      slug?: string;
+      expiry?: string;
+    };
+    const text = body.text || "";
+    if (!text.trim()) {
+      return new Response("Empty paste", { status: 400 });
+    }
+
+    const encoded = new TextEncoder().encode(text);
+    const rawName = (body.filename || "").trim() || `paste-${randomSlug(4)}.txt`;
+    const finalName = rawName.includes(".") ? rawName : `${rawName}.txt`;
+
+    const uploaded = await uploadFileDirectly(env, {
+      name: finalName,
+      mimeType: "text/plain; charset=utf-8",
+      body: encoded,
+      size: encoded.byteLength,
+    });
+
+    const { slug, expiresAt } = await registerShortLink(env, {
+      driveId: uploaded.id,
+      name: uploaded.name,
+      mimeType: "text/plain; charset=utf-8",
+      size: String(encoded.byteLength),
+      customSlug: body.slug,
+      expiry: body.expiry,
+      uploadedBy: auth.label,
+    });
+
+    const directUrl = `${url.origin}/f/${slug}${extractExtension(uploaded.name)}`;
+    return json({
+      id: uploaded.id,
+      slug,
+      name: uploaded.name,
+      size: String(encoded.byteLength),
+      expiresAt,
+      url: directUrl,
+    });
+  }
+
+  // 5. Resumable upload session for large (>20 MB) browser files directly to Drive
+  if (request.method === "POST" && pathname === "/api/upload-session") {
+    const auth = await authenticate(request, env);
+    if (!auth) return new Response("Unauthorized", { status: 401 });
+
+    const body = (await request.json()) as {
+      name?: string;
+      mimeType?: string;
+      size?: number;
+      slug?: string;
+    };
+
+    // Pre-check custom slug availability before uploading a huge file
+    if (body.slug) {
+      const clean = sanitizeSlug(body.slug);
+      if (clean && (await env.LINKS.get(`s:${clean}`))) {
+        return new Response(`Slug "${clean}" is already taken.`, { status: 409 });
+      }
+    }
+
+    const uploadUrl = await createResumableUploadSession(env, {
+      name: body.name || "upload.bin",
+      mimeType: body.mimeType || "application/octet-stream",
+      size: body.size,
+      origin: request.headers.get("Origin") || url.origin,
+    });
+
+    return json({ uploadUrl });
+  }
+
+  // 6. Register short KV link after large direct-to-Drive upload completes
+  if (request.method === "POST" && pathname === "/api/register-link") {
+    const auth = await authenticate(request, env);
+    if (!auth) return new Response("Unauthorized", { status: 401 });
+
+    const body = (await request.json()) as {
+      driveId?: string;
+      name?: string;
+      mimeType?: string;
+      size?: string;
+      slug?: string;
+      expiry?: string;
+    };
+    if (!body.driveId) {
+      return new Response("Missing driveId", { status: 400 });
+    }
+
+    const name = body.name || "upload.bin";
+    const { slug, expiresAt } = await registerShortLink(env, {
+      driveId: body.driveId,
+      name,
+      mimeType: body.mimeType || "application/octet-stream",
+      size: body.size,
+      customSlug: body.slug,
+      expiry: body.expiry,
+      uploadedBy: auth.label,
+    });
+
+    const directUrl = `${url.origin}/f/${slug}${extractExtension(name)}`;
+    return json({ slug, expiresAt, url: directUrl });
+  }
+
+  // 7. List recent uploads + Drive storage quota + user role
+  if (request.method === "GET" && pathname === "/api/files") {
+    const auth = await authenticate(request, env);
+    if (!auth) return new Response("Unauthorized", { status: 401 });
+
+    const [rawFiles, quota] = await Promise.all([
+      listFolderFiles(env, 60),
+      auth.role === "admin" ? getStorageQuota(env) : Promise.resolve(null),
+    ]);
+
+    const mapped = await Promise.all(
+      rawFiles.map(async (f) => {
+        const revRaw = await env.LINKS.get(`d:${f.id}`);
+        let slug: string | undefined;
+        let expiresAt: number | undefined;
+        let uploadedBy: string | undefined;
+        if (revRaw) {
+          try {
+            const parsed = JSON.parse(revRaw) as {
+              slug?: string;
+              expiresAt?: number;
+              uploadedBy?: string;
+            };
+            slug = parsed.slug;
+            expiresAt = parsed.expiresAt;
+            uploadedBy = parsed.uploadedBy;
+          } catch {}
+        }
+        const key = slug || f.id;
+        const canDelete =
+          auth.role === "admin" || (Boolean(uploadedBy) && uploadedBy === auth.label);
+        return {
+          ...f,
+          slug,
+          expiresAt,
+          uploadedBy,
+          canDelete,
+          url: `${url.origin}/f/${key}${extractExtension(f.name)}`,
+        };
+      })
+    );
+
+    // Friends only see their own uploads; admin sees everything
+    const files =
+      auth.role === "admin"
+        ? mapped
+        : mapped.filter((f) => f.uploadedBy === auth.label);
+
+    return json({ role: auth.role, label: auth.label, quota, files });
+  }
+
+  // 8. Delete a file (Admin can delete any file; friends can delete their own uploads)
+  if (request.method === "DELETE" && pathname.startsWith("/api/files/")) {
+    const auth = await authenticate(request, env);
+    if (!auth) return new Response("Unauthorized", { status: 401 });
+
+    const fileId = pathname.slice("/api/files/".length).split("/")[0];
+    const revRaw = await env.LINKS.get(`d:${fileId}`);
+    let slugToDelete: string | undefined;
+    let owner: string | undefined;
+    if (revRaw) {
+      try {
+        const parsed = JSON.parse(revRaw) as { slug?: string; uploadedBy?: string };
+        slugToDelete = parsed.slug;
+        owner = parsed.uploadedBy;
+      } catch {}
+    }
+
+    if (auth.role !== "admin" && (!owner || owner !== auth.label)) {
+      return new Response("You can only delete your own uploads.", { status: 403 });
+    }
+
+    if (slugToDelete) await env.LINKS.delete(`s:${slugToDelete}`);
+    if (revRaw) await env.LINKS.delete(`d:${fileId}`);
+
+    const ok = await deleteFile(env, fileId);
+    if (!ok) return new Response("Not found", { status: 404 });
+    return json({ deleted: true, id: fileId });
+  }
+
+  // 9. Admin-only passphrase management (list / create / revoke)
+  if (pathname === "/api/keys" && request.method === "GET") {
+    const auth = await authenticate(request, env);
+    if (!auth) return new Response("Unauthorized", { status: 401 });
+    if (auth.role !== "admin") return new Response("Forbidden", { status: 403 });
+    const keys = await getFriendKeys(env);
+    return json({ keys });
+  }
+
+  if (pathname === "/api/keys" && request.method === "POST") {
+    const auth = await authenticate(request, env);
+    if (!auth) return new Response("Unauthorized", { status: 401 });
+    if (auth.role !== "admin") return new Response("Forbidden", { status: 403 });
+
+    const body = (await request.json()) as { label?: string; pass?: string };
+    const label = (body.label || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 24);
+    if (!label || label === "admin") {
+      return new Response("Enter a valid friend name (letters/numbers).", { status: 400 });
+    }
+
+    const keys = await getFriendKeys(env);
+    if (keys.some((k) => k.label === label)) {
+      return new Response(`"${label}" already exists.`, { status: 409 });
+    }
+
+    const numBytes = new Uint16Array(1);
+    crypto.getRandomValues(numBytes);
+    const rand4 = String(1000 + (numBytes[0] % 9000));
+    const pass = (body.pass || "").trim() || `${label}-${rand4}`;
+    if (keys.some((k) => k.pass === pass) || pass === (env.UPLOAD_PASSPHRASE || "").trim()) {
+      return new Response("That passphrase is already in use.", { status: 409 });
+    }
+
+    const next = [...keys, { label, pass }];
+    await saveFriendKeys(env, next);
+    return json({ key: { label, pass }, keys: next });
+  }
+
+  if (pathname.startsWith("/api/keys/") && request.method === "DELETE") {
+    const auth = await authenticate(request, env);
+    if (!auth) return new Response("Unauthorized", { status: 401 });
+    if (auth.role !== "admin") return new Response("Forbidden", { status: 403 });
+
+    const label = decodeURIComponent(pathname.slice("/api/keys/".length)).trim().toLowerCase();
+    const keys = await getFriendKeys(env);
+    const next = keys.filter((k) => k.label !== label);
+    if (next.length === keys.length) {
+      return new Response("Key not found.", { status: 404 });
+    }
+    await saveFriendKeys(env, next);
+    return json({ deleted: true, label, keys: next });
+  }
+
+  return new Response("Not found", { status: 404 });
+}
