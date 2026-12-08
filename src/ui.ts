@@ -1693,6 +1693,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
         return URL.createObjectURL(new Blob([buf], { type: mime }));
       }
       await ff.load({
+        classWorkerURL: await toBlobURL(base + "/814.ffmpeg.js", "text/javascript"),
         coreURL: await toBlobURL(coreBase + "/ffmpeg-core.js", "text/javascript"),
         wasmURL: await toBlobURL(coreBase + "/ffmpeg-core.wasm", "application/wasm"),
       });
