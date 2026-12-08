@@ -7,6 +7,10 @@ A **$0/month**, zero-compression private file host and clip uploader backed by *
 ![Cloudflare Workers](https://img.shields.io/badge/Cloudflare%20Workers-F38020?style=flat-square&logo=cloudflareworkers&logoColor=white)
 ![Google Drive API](https://img.shields.io/badge/Google%20Drive%20API-4285F4?style=flat-square&logo=googledrive&logoColor=white)
 
+<p align="center">
+  <img src="assets/demo.gif" alt="drivebox live demo" width="800" />
+</p>
+
 ---
 
 ## The Story
