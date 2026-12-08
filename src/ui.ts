@@ -52,6 +52,69 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       max-width: 576px;
       margin: 0 auto;
       padding: 64px 24px 96px;
+      width: 100%;
+    }
+    .shell {
+      display: flex;
+      min-height: 100vh;
+    }
+    .feed-sidebar {
+      display: none;
+      width: 340px;
+      flex-shrink: 0;
+      border-right: 1px solid var(--border);
+      padding: 28px 20px 48px;
+      height: 100vh;
+      position: sticky;
+      top: 0;
+      overflow-y: auto;
+      background: var(--bg);
+      transition: width 0.22s cubic-bezier(0.16, 1, 0.3, 1), padding 0.22s ease, opacity 0.2s ease;
+    }
+    .feed-sidebar.visible {
+      display: block;
+      animation: fadeIn 0.35s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    .feed-sidebar.collapsed {
+      width: 0;
+      padding-left: 0;
+      padding-right: 0;
+      border-right: none;
+      opacity: 0;
+      overflow: hidden;
+      pointer-events: none;
+    }
+    .sidebar-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .sidebar-head h2 {
+      font-size: 11px;
+      font-weight: 500;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--subtle);
+    }
+    .main-wrap {
+      flex: 1;
+      min-width: 0;
+    }
+    @media (max-width: 900px) {
+      .shell { flex-direction: column; }
+      .feed-sidebar {
+        width: 100%;
+        height: auto;
+        position: static;
+        border-right: none;
+        border-bottom: 1px solid var(--border);
+      }
+      .feed-sidebar.collapsed {
+        display: none;
+      }
     }
     header {
       display: flex;
@@ -250,14 +313,14 @@ export function renderHomeHtml(siteName: string, origin: string): string {
     }
     .feed-toggle input { cursor: pointer; accent-color: var(--fg); }
     .feed-list {
-      margin-top: 24px;
+      margin-top: 18px;
       display: flex;
       flex-direction: column;
-      gap: 28px;
+      gap: 20px;
     }
     .feed-card {
       border-bottom: 1px solid var(--border);
-      padding-bottom: 22px;
+      padding-bottom: 18px;
     }
     .feed-card:last-child { border-bottom: none; }
     .feed-media {
@@ -269,7 +332,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
     .feed-media video,
     .feed-media img {
       width: 100%;
-      max-height: 420px;
+      max-height: 240px;
       object-fit: contain;
       display: block;
       background: #000;
@@ -552,6 +615,20 @@ export function renderHomeHtml(siteName: string, origin: string): string {
   </style>
 </head>
 <body>
+  <div class="shell">
+    <!-- Left Collapsible Feed Sidebar (visible by default once unlocked) -->
+    <aside class="feed-sidebar" id="feedSidebar">
+      <div class="sidebar-head">
+        <h2 id="feedHeading">Feed</h2>
+        <div class="head-actions" style="gap:10px;">
+          <button type="button" class="text-btn" id="refreshFeedBtn">refresh</button>
+          <button type="button" class="text-btn" id="collapseFeedBtn">hide</button>
+        </div>
+      </div>
+      <div class="feed-list" id="feedList"></div>
+    </aside>
+
+    <div class="main-wrap">
   <main>
     <header>
       <div>
@@ -559,6 +636,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
         <p class="sub" id="quotaSub">Private file host backed by Google Drive</p>
       </div>
       <div class="head-actions">
+        <button type="button" class="text-btn" id="showFeedBtn" style="display:none;">show feed</button>
         <span class="unlocked-pill" id="unlockedPill">
           <span class="dot"></span>
           <span id="roleLabel">unlocked</span>
@@ -594,13 +672,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
 
     <!-- Unlocked Upload Workspace -->
     <div class="workspace" id="workspace">
-      <div class="tabs">
-        <button type="button" class="tab-btn active" id="tabUpload">Upload</button>
-        <button type="button" class="tab-btn" id="tabFeed">Feed</button>
-      </div>
-
-      <div id="uploadView">
-      <div class="dropzone" id="dropzone" style="margin-top:20px;">
+      <div class="dropzone" id="dropzone" style="margin-top:24px;">
         <p>Drop files here, click to browse, or paste (Ctrl+V)</p>
         <span>Short links for Discord embeds, ShareX &amp; text pastes</span>
         <input type="file" id="fileInput" hidden multiple />
@@ -670,12 +742,6 @@ export function renderHomeHtml(siteName: string, origin: string): string {
         </form>
         <ul class="file-list" id="keyList"></ul>
       </section>
-      </div>
-
-      <!-- Shared Feed View -->
-      <div id="feedView" style="display:none;">
-        <div class="feed-list" id="feedList"></div>
-      </div>
 
       <footer>
         <span>${safeName}</span>
@@ -683,6 +749,8 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       </footer>
     </div>
   </main>
+    </div>
+  </div>
 
   <script>
     const ORIGIN = ${JSON.stringify(origin)};
@@ -710,10 +778,11 @@ export function renderHomeHtml(siteName: string, origin: string): string {
     const postFeedCheck = document.getElementById("postFeedCheck");
     const feedTitleWrap = document.getElementById("feedTitleWrap");
     const feedTitleInput = document.getElementById("feedTitleInput");
-    const tabUpload = document.getElementById("tabUpload");
-    const tabFeed = document.getElementById("tabFeed");
-    const uploadView = document.getElementById("uploadView");
-    const feedView = document.getElementById("feedView");
+    const feedSidebar = document.getElementById("feedSidebar");
+    const feedHeading = document.getElementById("feedHeading");
+    const refreshFeedBtn = document.getElementById("refreshFeedBtn");
+    const collapseFeedBtn = document.getElementById("collapseFeedBtn");
+    const showFeedBtn = document.getElementById("showFeedBtn");
     const feedList = document.getElementById("feedList");
     const pasteToggleBtn = document.getElementById("pasteToggleBtn");
     const pasteBox = document.getElementById("pasteBox");
@@ -936,16 +1005,16 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       feedTitleWrap.style.display = postFeedCheck.checked ? "block" : "none";
     };
 
-    function switchTab(tab) {
-      const isFeed = tab === "feed";
-      tabUpload.classList.toggle("active", !isFeed);
-      tabFeed.classList.toggle("active", isFeed);
-      uploadView.style.display = isFeed ? "none" : "block";
-      feedView.style.display = isFeed ? "block" : "none";
-      if (isFeed) loadFeed();
-    }
-    tabUpload.onclick = () => switchTab("upload");
-    tabFeed.onclick = () => switchTab("feed");
+    collapseFeedBtn.onclick = () => {
+      feedSidebar.classList.add("collapsed");
+      showFeedBtn.style.display = "inline-block";
+    };
+    showFeedBtn.onclick = () => {
+      feedSidebar.classList.remove("collapsed");
+      showFeedBtn.style.display = "none";
+      loadFeed();
+    };
+    refreshFeedBtn.onclick = () => loadFeed();
 
     function fmtAgo(ts) {
       const s = Math.max(1, Math.floor((Date.now() - ts) / 1000));
@@ -963,7 +1032,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
         const res = await fetch("/api/feed", { headers: { "X-Passphrase": activePass } });
         if (!res.ok) return;
         const { items } = await res.json();
-        tabFeed.textContent = items.length ? "Feed (" + items.length + ")" : "Feed";
+        feedHeading.textContent = items.length ? "Feed (" + items.length + ")" : "Feed";
         feedList.innerHTML = "";
         if (!items.length) {
           feedList.innerHTML = '<p class="sub">No shared clips yet — check "post to feed" when uploading or click "feed" on any clip.</p>';
@@ -1274,6 +1343,9 @@ export function renderHomeHtml(siteName: string, origin: string): string {
           gateWrap.classList.add("hidden");
           workspace.classList.add("open");
           unlockedPill.classList.add("show");
+          feedSidebar.classList.add("visible");
+          feedSidebar.classList.remove("collapsed");
+          showFeedBtn.style.display = "none";
         } else {
           unlockBtn.textContent = "✓";
           gateMsg.textContent = "Access granted.";
@@ -1285,6 +1357,9 @@ export function renderHomeHtml(siteName: string, origin: string): string {
               gateWrap.classList.remove("unlocking");
               workspace.classList.add("open");
               unlockedPill.classList.add("show");
+              feedSidebar.classList.add("visible");
+              feedSidebar.classList.remove("collapsed");
+              showFeedBtn.style.display = "none";
               unlockBtn.disabled = false;
               unlockBtn.textContent = "Unlock";
             }, 240);
@@ -1313,6 +1388,8 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       try { localStorage.removeItem("db_pass"); } catch (e) {}
       workspace.classList.remove("open");
       unlockedPill.classList.remove("show");
+      feedSidebar.classList.remove("visible", "collapsed");
+      showFeedBtn.style.display = "none";
       keysSec.style.display = "none";
       appsSec.style.display = "none";
       gateWrap.classList.remove("hidden");
