@@ -173,11 +173,46 @@ function extractExtension(filename: string): string {
   return ext.length <= 10 ? ext : "";
 }
 
+const DANGEROUS_EXTS = new Set([".html", ".htm", ".xhtml", ".svg", ".xml", ".js", ".mjs", ".swf"]);
+
+function safeDownloadName(name: string): string {
+  return (name || "file").replace(/[\r\n"\\]/g, "").slice(0, 180) || "file";
+}
+
 function resolveMimeType(filename: string, driveMime?: string | null): string {
   const ext = extractExtension(filename);
+  if (ext && DANGEROUS_EXTS.has(ext)) return "text/plain; charset=utf-8";
   if (ext && EXT_MIME[ext]) return EXT_MIME[ext];
-  if (driveMime && driveMime !== "application/octet-stream") return driveMime;
+  if (driveMime && driveMime !== "application/octet-stream") {
+    if (/html|svg|javascript|xml/i.test(driveMime)) return "text/plain; charset=utf-8";
+    return driveMime;
+  }
   return "application/octet-stream";
+}
+
+async function checkAuthRateLimit(req: Request, env: Env): Promise<boolean> {
+  const ip = req.headers.get("CF-Connecting-IP") || "unknown";
+  const raw = await env.LINKS.get(`rl:auth:${ip}`);
+  return Number(raw || 0) >= 12;
+}
+
+async function recordAuthFailure(req: Request, env: Env): Promise<void> {
+  const ip = req.headers.get("CF-Connecting-IP") || "unknown";
+  const key = `rl:auth:${ip}`;
+  const count = Number((await env.LINKS.get(key)) || 0) + 1;
+  await env.LINKS.put(key, String(count), { expirationTtl: 600 });
+}
+
+async function requireAuth(req: Request, env: Env): Promise<{ auth: AuthResult | null; response?: Response }> {
+  if (await checkAuthRateLimit(req, env)) {
+    return { auth: null, response: new Response("Too many failed attempts. Try again in 10 minutes.", { status: 429 }) };
+  }
+  const auth = await authenticate(req, env);
+  if (!auth) {
+    await recordAuthFailure(req, env);
+    return { auth: null, response: new Response("Unauthorized", { status: 401 }) };
+  }
+  return { auth };
 }
 
 function sanitizeSlug(raw: string): string {
@@ -388,12 +423,19 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
       ? "no-store"
       : "public, max-age=31536000, immutable";
 
+    const isDangerous = DANGEROUS_EXTS.has(extractExtension(fileName));
+    const disposition = isDangerous
+      ? `attachment; filename="${safeDownloadName(fileName)}"`
+      : `inline; filename="${safeDownloadName(fileName)}"`;
+
     if (request.method === "HEAD") {
       const headers = new Headers({
         "Content-Type": contentType,
         "Accept-Ranges": "bytes",
         "Cache-Control": cacheControl,
-        "Content-Disposition": `inline; filename="${fileName.replace(/"/g, "")}"`,
+        "Content-Disposition": disposition,
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "sandbox; default-src 'none'; media-src 'self'; img-src 'self';",
       });
       if (fileSize) headers.set("Content-Length", fileSize);
       return new Response(null, { status: 200, headers });
@@ -408,7 +450,9 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
       "Content-Type": contentType,
       "Accept-Ranges": "bytes",
       "Cache-Control": cacheControl,
-      "Content-Disposition": `inline; filename="${fileName.replace(/"/g, "")}"`,
+      "Content-Disposition": disposition,
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": "sandbox; default-src 'none'; media-src 'self'; img-src 'self';",
     });
     const contentLength = driveRes.headers.get("Content-Length") || fileSize;
     if (contentLength) headers.set("Content-Length", contentLength);
@@ -629,8 +673,9 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
 
   // 7. List recent uploads + Drive storage quota + user role
   if (request.method === "GET" && pathname === "/api/files") {
-    const auth = await authenticate(request, env);
-    if (!auth) return new Response("Unauthorized", { status: 401 });
+    const check = await requireAuth(request, env);
+    if (!check.auth) return check.response!;
+    const auth = check.auth;
 
     const [rawFiles, quota, feedItems] = await Promise.all([
       listFolderFiles(env, 60),
@@ -739,10 +784,7 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
       return new Response(`"${label}" already exists.`, { status: 409 });
     }
 
-    const numBytes = new Uint16Array(1);
-    crypto.getRandomValues(numBytes);
-    const rand4 = String(1000 + (numBytes[0] % 9000));
-    const pass = (body.pass || "").trim() || `${label}-${rand4}`;
+    const pass = (body.pass || "").trim() || `${label}-${randomSlug(8)}`;
     if (keys.some((k) => k.pass === pass) || pass === (env.UPLOAD_PASSPHRASE || "").trim()) {
       return new Response("That passphrase is already in use.", { status: 409 });
     }
