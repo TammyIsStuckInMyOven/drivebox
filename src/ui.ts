@@ -455,6 +455,62 @@ export function renderHomeHtml(siteName: string, origin: string): string {
     }
     .btn-ghost:disabled { opacity: 0.55; cursor: default; }
 
+    /* Minimal inline clip trimmer */
+    .trimmer {
+      display: none;
+      margin-top: 10px;
+      padding: 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      animation: revealUp 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    .trimmer.open { display: block; }
+    .trimmer video {
+      width: 100%;
+      max-height: 280px;
+      border-radius: 6px;
+      background: #000;
+      display: block;
+    }
+    .trim-controls {
+      margin-top: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .trim-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .trim-row label {
+      width: 36px;
+      flex-shrink: 0;
+    }
+    .trim-row input[type="range"] {
+      flex: 1;
+      accent-color: var(--fg);
+      cursor: pointer;
+    }
+    .trim-time {
+      width: 48px;
+      text-align: right;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: var(--fg);
+      flex-shrink: 0;
+    }
+    .trim-foot {
+      margin-top: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
     /* Compact upload options */
     .opts {
       margin-top: 10px;
@@ -724,7 +780,32 @@ export function renderHomeHtml(siteName: string, origin: string): string {
 
       <div class="staged-bar" id="stagedBar">
         <span class="staged-name" id="stagedName"></span>
-        <button type="button" class="text-btn" id="clearStagedBtn">clear</button>
+        <div class="head-actions" style="gap:10px;">
+          <button type="button" class="text-btn" id="trimToggleBtn" style="display:none;">trim clip</button>
+          <button type="button" class="text-btn" id="clearStagedBtn">clear</button>
+        </div>
+      </div>
+
+      <div class="trimmer" id="trimmerBox">
+        <video id="trimVideo" controls playsinline></video>
+        <div class="trim-controls">
+          <div class="trim-row">
+            <label for="trimStart">start</label>
+            <input type="range" id="trimStart" min="0" max="0" step="0.1" value="0" />
+            <span class="trim-time" id="trimStartVal">0:00</span>
+            <button type="button" class="text-btn" id="setStartNowBtn">here</button>
+          </div>
+          <div class="trim-row">
+            <label for="trimEnd">end</label>
+            <input type="range" id="trimEnd" min="0" max="0" step="0.1" value="0" />
+            <span class="trim-time" id="trimEndVal">0:00</span>
+            <button type="button" class="text-btn" id="setEndNowBtn">here</button>
+          </div>
+          <div class="trim-foot">
+            <span id="trimDurText">0.0s selected</span>
+            <button type="button" class="btn" id="applyTrimBtn" style="padding:6px 12px;font-size:12px;">Apply Trim</button>
+          </div>
+        </div>
       </div>
 
       <div class="opts">
@@ -826,7 +907,18 @@ export function renderHomeHtml(siteName: string, origin: string): string {
     const fileInput = document.getElementById("fileInput");
     const stagedBar = document.getElementById("stagedBar");
     const stagedName = document.getElementById("stagedName");
+    const trimToggleBtn = document.getElementById("trimToggleBtn");
     const clearStagedBtn = document.getElementById("clearStagedBtn");
+    const trimmerBox = document.getElementById("trimmerBox");
+    const trimVideo = document.getElementById("trimVideo");
+    const trimStart = document.getElementById("trimStart");
+    const trimEnd = document.getElementById("trimEnd");
+    const trimStartVal = document.getElementById("trimStartVal");
+    const trimEndVal = document.getElementById("trimEndVal");
+    const setStartNowBtn = document.getElementById("setStartNowBtn");
+    const setEndNowBtn = document.getElementById("setEndNowBtn");
+    const trimDurText = document.getElementById("trimDurText");
+    const applyTrimBtn = document.getElementById("applyTrimBtn");
     const uploadActions = document.getElementById("uploadActions");
     const uploadPrivateBtn = document.getElementById("uploadPrivateBtn");
     const uploadFeedBtn = document.getElementById("uploadFeedBtn");
@@ -870,6 +962,8 @@ export function renderHomeHtml(siteName: string, origin: string): string {
     let activeRole = "friend";
     let allFiles = [];
     let stagedFiles = [];
+    let trimObjectUrl = null;
+    let ffmpegInstance = null;
 
     function updateThemeLabel() {
       themeBtn.textContent = document.documentElement.classList.contains("dark") ? "light" : "dark";
@@ -1498,10 +1592,170 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       } catch (e) {}
     }
 
+    function fmtTime(sec) {
+      const s = Math.max(0, Number(sec || 0));
+      const m = Math.floor(s / 60);
+      const rem = (s % 60).toFixed(1).padStart(4, "0");
+      return m + ":" + rem;
+    }
+
+    function isVideoFile(f) {
+      return Boolean(f && ((f.type || "").startsWith("video/") || /\.(mp4|mov|webm|m4v|mkv)$/i.test(f.name || "")));
+    }
+
+    function closeTrimmer() {
+      trimmerBox.classList.remove("open");
+      trimToggleBtn.textContent = "trim clip";
+      trimVideo.pause();
+      if (trimObjectUrl) {
+        URL.revokeObjectURL(trimObjectUrl);
+        trimObjectUrl = null;
+      }
+      trimVideo.removeAttribute("src");
+    }
+
+    function syncTrimLabels() {
+      const s = parseFloat(trimStart.value) || 0;
+      const e = parseFloat(trimEnd.value) || 0;
+      trimStartVal.textContent = fmtTime(s);
+      trimEndVal.textContent = fmtTime(e);
+      trimDurText.textContent = Math.max(0, e - s).toFixed(1) + "s selected (lossless)";
+    }
+
+    trimStart.oninput = () => {
+      if (parseFloat(trimStart.value) >= parseFloat(trimEnd.value)) {
+        trimStart.value = String(Math.max(0, parseFloat(trimEnd.value) - 0.2));
+      }
+      trimVideo.currentTime = parseFloat(trimStart.value) || 0;
+      syncTrimLabels();
+    };
+
+    trimEnd.oninput = () => {
+      if (parseFloat(trimEnd.value) <= parseFloat(trimStart.value)) {
+        trimEnd.value = String(Math.min(parseFloat(trimEnd.max) || 0, parseFloat(trimStart.value) + 0.2));
+      }
+      trimVideo.currentTime = parseFloat(trimEnd.value) || 0;
+      syncTrimLabels();
+    };
+
+    setStartNowBtn.onclick = () => {
+      const t = Math.min(trimVideo.currentTime || 0, Math.max(0, (parseFloat(trimEnd.value) || 0) - 0.2));
+      trimStart.value = t.toFixed(1);
+      syncTrimLabels();
+    };
+
+    setEndNowBtn.onclick = () => {
+      const t = Math.max(trimVideo.currentTime || 0, (parseFloat(trimStart.value) || 0) + 0.2);
+      trimEnd.value = Math.min(parseFloat(trimEnd.max) || t, t).toFixed(1);
+      syncTrimLabels();
+    };
+
+    trimToggleBtn.onclick = () => {
+      if (trimmerBox.classList.contains("open")) {
+        closeTrimmer();
+        return;
+      }
+      if (stagedFiles.length !== 1 || !isVideoFile(stagedFiles[0])) return;
+      if (trimObjectUrl) URL.revokeObjectURL(trimObjectUrl);
+      trimObjectUrl = URL.createObjectURL(stagedFiles[0]);
+      trimVideo.src = trimObjectUrl;
+      trimVideo.onloadedmetadata = () => {
+        const dur = Number.isFinite(trimVideo.duration) ? trimVideo.duration : 0;
+        trimStart.max = dur.toFixed(1);
+        trimEnd.max = dur.toFixed(1);
+        trimStart.value = "0";
+        trimEnd.value = dur.toFixed(1);
+        syncTrimLabels();
+      };
+      trimmerBox.classList.add("open");
+      trimToggleBtn.textContent = "close trimmer";
+    };
+
+    async function loadFFmpeg() {
+      if (ffmpegInstance) return ffmpegInstance;
+      const base = "https://unpkg.com/@ffmpeg/ffmpeg@0.12.10/dist/umd";
+      const coreBase = "https://unpkg.com/@ffmpeg/core@0.12.6/dist/umd";
+      if (!window.FFmpegWASM) {
+        await new Promise((resolve, reject) => {
+          const s = document.createElement("script");
+          s.src = base + "/ffmpeg.js";
+          s.onload = resolve;
+          s.onerror = () => reject(new Error("Could not load FFmpeg script"));
+          document.head.appendChild(s);
+        });
+      }
+      const { FFmpeg } = window.FFmpegWASM;
+      const ff = new FFmpeg();
+      async function toBlobURL(url, mime) {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error("Failed to fetch " + url);
+        const buf = await res.arrayBuffer();
+        return URL.createObjectURL(new Blob([buf], { type: mime }));
+      }
+      await ff.load({
+        coreURL: await toBlobURL(coreBase + "/ffmpeg-core.js", "text/javascript"),
+        wasmURL: await toBlobURL(coreBase + "/ffmpeg-core.wasm", "application/wasm"),
+      });
+      ffmpegInstance = ff;
+      return ff;
+    }
+
+    applyTrimBtn.onclick = async () => {
+      if (stagedFiles.length !== 1 || !isVideoFile(stagedFiles[0])) return;
+      const file = stagedFiles[0];
+      const start = parseFloat(trimStart.value) || 0;
+      const end = parseFloat(trimEnd.value) || 0;
+      if (end <= start + 0.1) {
+        setStatus("End time must be after start time.", true);
+        return;
+      }
+
+      applyTrimBtn.disabled = true;
+      uploadPrivateBtn.disabled = true;
+      uploadFeedBtn.disabled = true;
+      setStatus("Loading lossless trimmer (first time takes ~3s)...");
+
+      try {
+        const ff = await loadFFmpeg();
+        setStatus("Trimming " + fmtTime(start) + " → " + fmtTime(end) + "...");
+        const ext = (file.name.match(/\.[a-z0-9]+$/i) || [".mp4"])[0].toLowerCase();
+        const inName = "input" + ext;
+        const outName = "output.mp4";
+        const buf = new Uint8Array(await file.arrayBuffer());
+        await ff.writeFile(inName, buf);
+        await ff.exec([
+          "-ss", start.toFixed(2),
+          "-to", end.toFixed(2),
+          "-i", inName,
+          "-c", "copy",
+          "-movflags", "+faststart",
+          outName,
+        ]);
+        const outData = await ff.readFile(outName);
+        await ff.deleteFile(inName).catch(() => {});
+        await ff.deleteFile(outName).catch(() => {});
+
+        const baseName = file.name.replace(/\.[^.]+$/, "");
+        const trimmedFile = new File([outData.buffer], baseName + "-trimmed.mp4", { type: "video/mp4" });
+        stagedFiles = [trimmedFile];
+        closeTrimmer();
+        updateStagedUI();
+        setStatus("Trimmed cleanly (" + fmtSize(trimmedFile.size) + ") — ready to upload.");
+      } catch (err) {
+        setStatus("Trim failed: " + (err.message || err) + " (original file kept)", true);
+      } finally {
+        applyTrimBtn.disabled = false;
+        uploadPrivateBtn.disabled = false;
+        uploadFeedBtn.disabled = false;
+      }
+    };
+
     function updateStagedUI() {
       if (!stagedFiles.length) {
         stagedBar.classList.remove("show");
         uploadActions.classList.remove("show");
+        trimToggleBtn.style.display = "none";
+        closeTrimmer();
         return;
       }
       const total = stagedFiles.reduce((acc, f) => acc + (f.size || 0), 0);
@@ -1509,11 +1763,14 @@ export function renderHomeHtml(siteName: string, origin: string): string {
         stagedFiles.length === 1
           ? stagedFiles[0].name + " · " + fmtSize(stagedFiles[0].size)
           : stagedFiles.length + " files selected · " + fmtSize(total);
+      trimToggleBtn.style.display =
+        stagedFiles.length === 1 && isVideoFile(stagedFiles[0]) ? "inline-block" : "none";
       stagedBar.classList.add("show");
       uploadActions.classList.add("show");
     }
 
     function stageFiles(files) {
+      closeTrimmer();
       stagedFiles = Array.from(files);
       setStatus("");
       resultEl.style.display = "none";
