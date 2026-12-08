@@ -355,6 +355,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       gap: 12px;
     }
     .feed-title {
+      display: block;
       font-size: 14px;
       font-weight: 500;
       color: var(--fg);
@@ -693,10 +694,6 @@ export function renderHomeHtml(siteName: string, origin: string): string {
         <button type="button" class="text-btn" id="pasteToggleBtn">paste text</button>
       </div>
 
-      <div id="feedTitleWrap" style="display:none;margin-top:8px;">
-        <input type="text" id="feedTitleInput" placeholder="caption / title for feed (optional)" maxlength="80" style="width:100%;padding:6px 10px;font-size:12px;" />
-      </div>
-
       <div class="paste-box" id="pasteBox">
         <textarea id="pasteText" placeholder="Paste text or code snippet here..."></textarea>
         <div class="paste-actions">
@@ -776,8 +773,6 @@ export function renderHomeHtml(siteName: string, origin: string): string {
     const slugInput = document.getElementById("slugInput");
     const expirySelect = document.getElementById("expirySelect");
     const postFeedCheck = document.getElementById("postFeedCheck");
-    const feedTitleWrap = document.getElementById("feedTitleWrap");
-    const feedTitleInput = document.getElementById("feedTitleInput");
     const feedSidebar = document.getElementById("feedSidebar");
     const feedHeading = document.getElementById("feedHeading");
     const refreshFeedBtn = document.getElementById("refreshFeedBtn");
@@ -960,10 +955,12 @@ export function renderHomeHtml(siteName: string, origin: string): string {
               loadFeed();
             }
           } else {
+            const chosen = window.prompt("Enter a short name/slug for the feed:", f.slug || "");
+            if (!chosen || !chosen.trim()) return;
             const r = await fetch("/api/feed", {
               method: "POST",
               headers: { "Content-Type": "application/json", "X-Passphrase": activePass },
-              body: JSON.stringify({ driveId: f.id, title: f.name }),
+              body: JSON.stringify({ driveId: f.id, title: chosen.trim() }),
             });
             if (r.ok) {
               f.inFeed = true;
@@ -1002,7 +999,12 @@ export function renderHomeHtml(siteName: string, origin: string): string {
     searchInput.oninput = () => renderFiles(allFiles);
 
     postFeedCheck.onchange = () => {
-      feedTitleWrap.style.display = postFeedCheck.checked ? "block" : "none";
+      slugInput.placeholder = postFeedCheck.checked
+        ? "slug / feed name (required)"
+        : "custom slug (optional)";
+      if (postFeedCheck.checked && !slugInput.value.trim()) {
+        slugInput.focus();
+      }
     };
 
     collapseFeedBtn.onclick = () => {
@@ -1421,7 +1423,14 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       const customSlug = slugInput.value.trim();
       const expiry = expirySelect.value;
       const postToFeed = postFeedCheck.checked;
-      const feedTitle = feedTitleInput.value.trim();
+      if (postToFeed && !customSlug) {
+        slugInput.classList.add("err-border");
+        slugInput.focus();
+        setStatus("Add a slug / name to post this clip to the feed.", true);
+        setTimeout(() => slugInput.classList.remove("err-border"), 1200);
+        return;
+      }
+      const feedTitle = customSlug;
 
       setStatus("Uploading " + file.name + " (" + fmtSize(file.size) + ")...");
       progWrap.style.display = "block";
@@ -1520,9 +1529,8 @@ export function renderHomeHtml(siteName: string, origin: string): string {
 
         progBar.style.width = "100%";
         slugInput.value = "";
-        feedTitleInput.value = "";
         postFeedCheck.checked = false;
-        feedTitleWrap.style.display = "none";
+        slugInput.placeholder = "custom slug (optional)";
         showResult(uploadedUrl);
         loadRecent();
         if (postToFeed) loadFeed();
