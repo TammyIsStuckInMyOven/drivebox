@@ -63,8 +63,37 @@ interface AccessRequest {
   createdAt: number;
 }
 
+interface FeedItem {
+  driveId: string;
+  slug: string;
+  name: string;
+  title: string;
+  mimeType: string;
+  size?: string;
+  sharedBy: string;
+  sharedAt: number;
+  expiresAt?: number;
+}
+
 const KEYS_KV_KEY = "config:friends";
 const APPS_KV_KEY = "config:applications";
+const FEED_KV_KEY = "config:feed";
+
+async function getFeedItems(env: Env): Promise<FeedItem[]> {
+  const raw = await env.LINKS.get(FEED_KV_KEY);
+  if (!raw) return [];
+  try {
+    const items = JSON.parse(raw) as FeedItem[];
+    const now = Date.now();
+    return items.filter((item) => !item.expiresAt || item.expiresAt > now);
+  } catch {
+    return [];
+  }
+}
+
+async function saveFeedItems(env: Env, items: FeedItem[]): Promise<void> {
+  await env.LINKS.put(FEED_KV_KEY, JSON.stringify(items.slice(0, 100)));
+}
 
 async function getAccessRequests(env: Env): Promise<AccessRequest[]> {
   const raw = await env.LINKS.get(APPS_KV_KEY);
@@ -417,6 +446,8 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
 
     const customSlug = String(formData.get("slug") || "").trim() || undefined;
     const expiry = String(formData.get("expiry") || "").trim() || undefined;
+    const postToFeed = String(formData.get("feed") || "") === "1";
+    const feedTitle = String(formData.get("title") || "").trim().slice(0, 80);
 
     const uploaded = await uploadFileDirectly(env, {
       name: file.name || "upload.bin",
@@ -434,6 +465,25 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
       expiry,
       uploadedBy: auth.label,
     });
+
+    if (postToFeed) {
+      const feed = await getFeedItems(env);
+      const nextFeed: FeedItem[] = [
+        {
+          driveId: uploaded.id,
+          slug,
+          name: uploaded.name,
+          title: feedTitle || uploaded.name,
+          mimeType: resolveMimeType(uploaded.name, uploaded.mimeType),
+          size: uploaded.size,
+          sharedBy: auth.label,
+          sharedAt: Date.now(),
+          expiresAt,
+        },
+        ...feed.filter((x) => x.driveId !== uploaded.id),
+      ];
+      await saveFeedItems(env, nextFeed);
+    }
 
     const directUrl = `${url.origin}/f/${slug}${extractExtension(uploaded.name)}`;
     return json({
@@ -536,6 +586,8 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
       size?: string;
       slug?: string;
       expiry?: string;
+      feed?: boolean;
+      title?: string;
     };
     if (!body.driveId) {
       return new Response("Missing driveId", { status: 400 });
@@ -552,6 +604,25 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
       uploadedBy: auth.label,
     });
 
+    if (body.feed) {
+      const feed = await getFeedItems(env);
+      const nextFeed: FeedItem[] = [
+        {
+          driveId: body.driveId,
+          slug,
+          name,
+          title: (body.title || "").trim().slice(0, 80) || name,
+          mimeType: resolveMimeType(name, body.mimeType),
+          size: body.size,
+          sharedBy: auth.label,
+          sharedAt: Date.now(),
+          expiresAt,
+        },
+        ...feed.filter((x) => x.driveId !== body.driveId),
+      ];
+      await saveFeedItems(env, nextFeed);
+    }
+
     const directUrl = `${url.origin}/f/${slug}${extractExtension(name)}`;
     return json({ slug, expiresAt, url: directUrl });
   }
@@ -561,10 +632,12 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
     const auth = await authenticate(request, env);
     if (!auth) return new Response("Unauthorized", { status: 401 });
 
-    const [rawFiles, quota] = await Promise.all([
+    const [rawFiles, quota, feedItems] = await Promise.all([
       listFolderFiles(env, 60),
       auth.role === "admin" ? getStorageQuota(env) : Promise.resolve(null),
+      getFeedItems(env),
     ]);
+    const feedSet = new Set(feedItems.map((x) => x.driveId));
 
     const mapped = await Promise.all(
       rawFiles.map(async (f) => {
@@ -593,6 +666,7 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
           expiresAt,
           uploadedBy,
           canDelete,
+          inFeed: feedSet.has(f.id),
           url: `${url.origin}/f/${key}${extractExtension(f.name)}`,
         };
       })
@@ -630,6 +704,10 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
 
     if (slugToDelete) await env.LINKS.delete(`s:${slugToDelete}`);
     if (revRaw) await env.LINKS.delete(`d:${fileId}`);
+    const feed = await getFeedItems(env);
+    if (feed.some((x) => x.driveId === fileId)) {
+      await saveFeedItems(env, feed.filter((x) => x.driveId !== fileId));
+    }
 
     const ok = await deleteFile(env, fileId);
     if (!ok) return new Response("Not found", { status: 404 });
@@ -770,6 +848,86 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
     const nextApps = apps.filter((a) => a.id !== id);
     await saveAccessRequests(env, nextApps);
     return json({ deleted: true, applications: nextApps });
+  }
+
+  // 12. Shared Highlights Feed (opt-in per clip)
+  if (pathname === "/api/feed" && request.method === "GET") {
+    const auth = await authenticate(request, env);
+    if (!auth) return new Response("Unauthorized", { status: 401 });
+
+    const items = await getFeedItems(env);
+    const enriched = items.map((item) => {
+      const ext = extractExtension(item.name);
+      return {
+        ...item,
+        url: `${url.origin}/f/${item.slug}${ext}`,
+        rawUrl: `${url.origin}/raw/${item.slug}${ext}`,
+        canRemove: auth.role === "admin" || item.sharedBy === auth.label,
+      };
+    });
+    return json({ items: enriched });
+  }
+
+  if (pathname === "/api/feed" && request.method === "POST") {
+    const auth = await authenticate(request, env);
+    if (!auth) return new Response("Unauthorized", { status: 401 });
+
+    const body = (await request.json()) as { driveId?: string; title?: string };
+    const driveId = (body.driveId || "").trim();
+    if (!driveId) return new Response("Missing driveId", { status: 400 });
+
+    const revRaw = await env.LINKS.get(`d:${driveId}`);
+    let slug = driveId;
+    let owner: string | undefined;
+    let expiresAt: number | undefined;
+    if (revRaw) {
+      try {
+        const parsed = JSON.parse(revRaw) as { slug?: string; uploadedBy?: string; expiresAt?: number };
+        if (parsed.slug) slug = parsed.slug;
+        owner = parsed.uploadedBy;
+        expiresAt = parsed.expiresAt;
+      } catch {}
+    }
+
+    if (auth.role !== "admin" && (!owner || owner !== auth.label)) {
+      return new Response("You can only share your own uploads.", { status: 403 });
+    }
+
+    const meta = await getFileMetadata(env, driveId);
+    if (!meta) return new Response("File not found.", { status: 404 });
+
+    const feed = await getFeedItems(env);
+    const entry: FeedItem = {
+      driveId,
+      slug,
+      name: meta.name,
+      title: (body.title || "").trim().slice(0, 80) || meta.name,
+      mimeType: resolveMimeType(meta.name, meta.mimeType),
+      size: meta.size,
+      sharedBy: owner || auth.label,
+      sharedAt: Date.now(),
+      expiresAt,
+    };
+    const next = [entry, ...feed.filter((x) => x.driveId !== driveId)];
+    await saveFeedItems(env, next);
+    return json({ ok: true, item: entry });
+  }
+
+  if (pathname.startsWith("/api/feed/") && request.method === "DELETE") {
+    const auth = await authenticate(request, env);
+    if (!auth) return new Response("Unauthorized", { status: 401 });
+
+    const driveId = decodeURIComponent(pathname.slice("/api/feed/".length)).trim();
+    const feed = await getFeedItems(env);
+    const target = feed.find((x) => x.driveId === driveId);
+    if (!target) return new Response("Not found", { status: 404 });
+    if (auth.role !== "admin" && target.sharedBy !== auth.label) {
+      return new Response("Forbidden", { status: 403 });
+    }
+
+    const next = feed.filter((x) => x.driveId !== driveId);
+    await saveFeedItems(env, next);
+    return json({ removed: true, driveId });
   }
 
   return new Response("Not found", { status: 404 });

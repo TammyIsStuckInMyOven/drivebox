@@ -214,6 +214,99 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       word-break: break-word;
     }
 
+    /* Clean 2-tab switcher (Upload | Feed) */
+    .tabs {
+      margin-top: 24px;
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      border-bottom: 1px solid var(--border);
+    }
+    .tab-btn {
+      background: none;
+      border: none;
+      border-bottom: 1.5px solid transparent;
+      margin-bottom: -1px;
+      padding: 8px 0;
+      font-size: 13px;
+      color: var(--muted);
+      cursor: pointer;
+      transition: color 0.12s ease, border-color 0.12s ease;
+    }
+    .tab-btn:hover { color: var(--fg); }
+    .tab-btn.active {
+      color: var(--fg);
+      border-bottom-color: var(--fg);
+      font-weight: 500;
+    }
+    .feed-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      cursor: pointer;
+      user-select: none;
+    }
+    .feed-toggle input { cursor: pointer; accent-color: var(--fg); }
+    .feed-list {
+      margin-top: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 28px;
+    }
+    .feed-card {
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 22px;
+    }
+    .feed-card:last-child { border-bottom: none; }
+    .feed-media {
+      width: 100%;
+      border-radius: 6px;
+      overflow: hidden;
+      background: var(--hover);
+    }
+    .feed-media video,
+    .feed-media img {
+      width: 100%;
+      max-height: 420px;
+      object-fit: contain;
+      display: block;
+      background: #000;
+    }
+    .feed-media pre {
+      padding: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 240px;
+      overflow: auto;
+      color: var(--muted);
+    }
+    .feed-meta {
+      margin-top: 10px;
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .feed-title {
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--fg);
+      text-decoration: none;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .feed-title:hover { text-decoration: underline; }
+    .feed-by {
+      margin-top: 2px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
     @keyframes shake {
       0%, 100% { transform: translateX(0); }
       20% { transform: translateX(-6px); }
@@ -501,7 +594,13 @@ export function renderHomeHtml(siteName: string, origin: string): string {
 
     <!-- Unlocked Upload Workspace -->
     <div class="workspace" id="workspace">
-      <div class="dropzone" id="dropzone">
+      <div class="tabs">
+        <button type="button" class="tab-btn active" id="tabUpload">Upload</button>
+        <button type="button" class="tab-btn" id="tabFeed">Feed</button>
+      </div>
+
+      <div id="uploadView">
+      <div class="dropzone" id="dropzone" style="margin-top:20px;">
         <p>Drop files here, click to browse, or paste (Ctrl+V)</p>
         <span>Short links for Discord embeds, ShareX &amp; text pastes</span>
         <input type="file" id="fileInput" hidden multiple />
@@ -515,7 +614,15 @@ export function renderHomeHtml(siteName: string, origin: string): string {
           <option value="24h">expires in 24h</option>
           <option value="7d">expires in 7d</option>
         </select>
+        <label class="feed-toggle">
+          <input type="checkbox" id="postFeedCheck" />
+          <span>post to feed</span>
+        </label>
         <button type="button" class="text-btn" id="pasteToggleBtn">paste text</button>
+      </div>
+
+      <div id="feedTitleWrap" style="display:none;margin-top:8px;">
+        <input type="text" id="feedTitleInput" placeholder="caption / title for feed (optional)" maxlength="80" style="width:100%;padding:6px 10px;font-size:12px;" />
       </div>
 
       <div class="paste-box" id="pasteBox">
@@ -563,6 +670,12 @@ export function renderHomeHtml(siteName: string, origin: string): string {
         </form>
         <ul class="file-list" id="keyList"></ul>
       </section>
+      </div>
+
+      <!-- Shared Feed View -->
+      <div id="feedView" style="display:none;">
+        <div class="feed-list" id="feedList"></div>
+      </div>
 
       <footer>
         <span>${safeName}</span>
@@ -594,6 +707,14 @@ export function renderHomeHtml(siteName: string, origin: string): string {
     const fileInput = document.getElementById("fileInput");
     const slugInput = document.getElementById("slugInput");
     const expirySelect = document.getElementById("expirySelect");
+    const postFeedCheck = document.getElementById("postFeedCheck");
+    const feedTitleWrap = document.getElementById("feedTitleWrap");
+    const feedTitleInput = document.getElementById("feedTitleInput");
+    const tabUpload = document.getElementById("tabUpload");
+    const tabFeed = document.getElementById("tabFeed");
+    const uploadView = document.getElementById("uploadView");
+    const feedView = document.getElementById("feedView");
+    const feedList = document.getElementById("feedList");
     const pasteToggleBtn = document.getElementById("pasteToggleBtn");
     const pasteBox = document.getElementById("pasteBox");
     const pasteText = document.getElementById("pasteText");
@@ -714,6 +835,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
           '<div class="file-actions">' +
             '<span>' + fmtSize(f.size) + '</span>' +
             (kind ? '<button type="button" class="text-btn prev-btn">preview</button>' : '') +
+            '<button type="button" class="text-btn feed-row-btn">' + (f.inFeed ? 'unshare' : 'feed') + '</button>' +
             '<button type="button" class="text-btn copy-row">copy</button>' +
             (f.canDelete ? '<button type="button" class="text-btn del-btn">delete</button>' : '') +
           '</div>';
@@ -756,6 +878,32 @@ export function renderHomeHtml(siteName: string, origin: string): string {
           };
         }
 
+        row.querySelector(".feed-row-btn").onclick = async (ev) => {
+          const btn = ev.target;
+          if (f.inFeed) {
+            const r = await fetch("/api/feed/" + encodeURIComponent(f.id), {
+              method: "DELETE",
+              headers: { "X-Passphrase": activePass },
+            });
+            if (r.ok) {
+              f.inFeed = false;
+              btn.textContent = "feed";
+              loadFeed();
+            }
+          } else {
+            const r = await fetch("/api/feed", {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "X-Passphrase": activePass },
+              body: JSON.stringify({ driveId: f.id, title: f.name }),
+            });
+            if (r.ok) {
+              f.inFeed = true;
+              btn.textContent = "unshare";
+              loadFeed();
+            }
+          }
+        };
+
         row.querySelector(".copy-row").onclick = async (ev) => {
           await navigator.clipboard.writeText(url);
           ev.target.textContent = "copied";
@@ -783,6 +931,118 @@ export function renderHomeHtml(siteName: string, origin: string): string {
     }
 
     searchInput.oninput = () => renderFiles(allFiles);
+
+    postFeedCheck.onchange = () => {
+      feedTitleWrap.style.display = postFeedCheck.checked ? "block" : "none";
+    };
+
+    function switchTab(tab) {
+      const isFeed = tab === "feed";
+      tabUpload.classList.toggle("active", !isFeed);
+      tabFeed.classList.toggle("active", isFeed);
+      uploadView.style.display = isFeed ? "none" : "block";
+      feedView.style.display = isFeed ? "block" : "none";
+      if (isFeed) loadFeed();
+    }
+    tabUpload.onclick = () => switchTab("upload");
+    tabFeed.onclick = () => switchTab("feed");
+
+    function fmtAgo(ts) {
+      const s = Math.max(1, Math.floor((Date.now() - ts) / 1000));
+      if (s < 60) return s + "s ago";
+      const m = Math.floor(s / 60);
+      if (m < 60) return m + "m ago";
+      const h = Math.floor(m / 60);
+      if (h < 24) return h + "h ago";
+      return Math.floor(h / 24) + "d ago";
+    }
+
+    async function loadFeed() {
+      if (!activePass) return;
+      try {
+        const res = await fetch("/api/feed", { headers: { "X-Passphrase": activePass } });
+        if (!res.ok) return;
+        const { items } = await res.json();
+        tabFeed.textContent = items.length ? "Feed (" + items.length + ")" : "Feed";
+        feedList.innerHTML = "";
+        if (!items.length) {
+          feedList.innerHTML = '<p class="sub">No shared clips yet — check "post to feed" when uploading or click "feed" on any clip.</p>';
+          return;
+        }
+        for (const item of items) {
+          const card = document.createElement("article");
+          card.className = "feed-card";
+          const kind = isPreviewable(item.name, item.mimeType);
+
+          if (kind === "video") {
+            const media = document.createElement("div");
+            media.className = "feed-media";
+            const vid = document.createElement("video");
+            vid.src = item.rawUrl;
+            vid.controls = true;
+            vid.preload = "metadata";
+            media.appendChild(vid);
+            card.appendChild(media);
+          } else if (kind === "image") {
+            const media = document.createElement("div");
+            media.className = "feed-media";
+            const img = document.createElement("img");
+            img.src = item.url;
+            img.alt = item.title || item.name;
+            img.loading = "lazy";
+            media.appendChild(img);
+            card.appendChild(media);
+          } else if (kind === "text") {
+            const media = document.createElement("div");
+            media.className = "feed-media";
+            const pre = document.createElement("pre");
+            pre.textContent = "Loading...";
+            media.appendChild(pre);
+            card.appendChild(media);
+            fetch(item.url).then((r) => r.text()).then((t) => { pre.textContent = t.slice(0, 2000); }).catch(() => { pre.textContent = ""; });
+          }
+
+          const meta = document.createElement("div");
+          meta.className = "feed-meta";
+          meta.innerHTML =
+            '<div style="min-width:0;flex:1;">' +
+              '<a class="feed-title" href="' + item.url + '" target="_blank" rel="noreferrer"></a>' +
+              '<p class="feed-by"></p>' +
+            '</div>' +
+            '<div class="file-actions">' +
+              '<button type="button" class="text-btn copy-feed">copy</button>' +
+              (item.canRemove ? '<button type="button" class="text-btn del-btn rm-feed">remove</button>' : '') +
+            '</div>';
+          meta.querySelector(".feed-title").textContent = item.title || item.name;
+          meta.querySelector(".feed-by").textContent =
+            "shared by " + (item.sharedBy || "someone") + " · " + fmtAgo(item.sharedAt) + (item.size ? " · " + fmtSize(item.size) : "");
+
+          meta.querySelector(".copy-feed").onclick = async (ev) => {
+            await navigator.clipboard.writeText(item.url);
+            ev.target.textContent = "copied";
+            setTimeout(() => (ev.target.textContent = "copy"), 1200);
+          };
+
+          const rmBtn = meta.querySelector(".rm-feed");
+          if (rmBtn) {
+            rmBtn.onclick = async () => {
+              const r = await fetch("/api/feed/" + encodeURIComponent(item.driveId), {
+                method: "DELETE",
+                headers: { "X-Passphrase": activePass },
+              });
+              if (r.ok) {
+                card.remove();
+                loadFeed();
+                loadRecent();
+              }
+            };
+          }
+
+          card.appendChild(meta);
+          feedList.appendChild(card);
+        }
+      } catch (e) {}
+    }
 
     function renderKeys(keys) {
       keyList.innerHTML = "";
@@ -1008,6 +1268,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
         try { localStorage.setItem("db_pass", pass); } catch (e) {}
         renderFiles(allFiles);
         loadKeys();
+        loadFeed();
 
         if (silent) {
           gateWrap.classList.add("hidden");
@@ -1082,6 +1343,8 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       if (!activePass) return;
       const customSlug = slugInput.value.trim();
       const expiry = expirySelect.value;
+      const postToFeed = postFeedCheck.checked;
+      const feedTitle = feedTitleInput.value.trim();
 
       setStatus("Uploading " + file.name + " (" + fmtSize(file.size) + ")...");
       progWrap.style.display = "block";
@@ -1142,6 +1405,8 @@ export function renderHomeHtml(siteName: string, origin: string): string {
               size: driveData.size || String(file.size),
               slug: customSlug || undefined,
               expiry: expiry || undefined,
+              feed: postToFeed || undefined,
+              title: feedTitle || undefined,
             }),
           });
           if (!regRes.ok) throw new Error(await regRes.text());
@@ -1152,6 +1417,8 @@ export function renderHomeHtml(siteName: string, origin: string): string {
           form.append("file", file);
           if (customSlug) form.append("slug", customSlug);
           if (expiry) form.append("expiry", expiry);
+          if (postToFeed) form.append("feed", "1");
+          if (feedTitle) form.append("title", feedTitle);
           const data = await new Promise((resolve, reject) => {
             const xhr = new XMLHttpRequest();
             xhr.open("POST", "/api/upload", true);
@@ -1176,8 +1443,12 @@ export function renderHomeHtml(siteName: string, origin: string): string {
 
         progBar.style.width = "100%";
         slugInput.value = "";
+        feedTitleInput.value = "";
+        postFeedCheck.checked = false;
+        feedTitleWrap.style.display = "none";
         showResult(uploadedUrl);
         loadRecent();
+        if (postToFeed) loadFeed();
       } catch (err) {
         setStatus(err.message || "Upload failed", true);
       } finally {
