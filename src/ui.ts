@@ -17,6 +17,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
   </script>
   <style>
     :root {
+      color-scheme: light;
       --bg: #ffffff;
       --fg: #18181b;
       --muted: #71717a;
@@ -27,8 +28,11 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       --accent-fg: #fafafa;
       --ok: #16a34a;
       --danger: #dc2626;
+      --scroll-thumb: rgba(24, 24, 27, 0.18);
+      --scroll-thumb-hover: rgba(24, 24, 27, 0.35);
     }
     html.dark {
+      color-scheme: dark;
       --bg: #09090b;
       --fg: #f4f4f5;
       --muted: #a1a1aa;
@@ -39,8 +43,30 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       --accent-fg: #09090b;
       --ok: #4ade80;
       --danger: #f87171;
+      --scroll-thumb: rgba(255, 255, 255, 0.14);
+      --scroll-thumb-hover: rgba(255, 255, 255, 0.28);
     }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      scrollbar-width: thin;
+      scrollbar-color: var(--scroll-thumb) transparent;
+    }
+    *::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    *::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    *::-webkit-scrollbar-thumb {
+      background: var(--scroll-thumb);
+      border-radius: 999px;
+    }
+    *::-webkit-scrollbar-thumb:hover {
+      background: var(--scroll-thumb-hover);
+    }
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
       background: var(--bg);
