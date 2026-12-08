@@ -1602,7 +1602,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
     }
 
     function isVideoFile(f) {
-      return Boolean(f && ((f.type || "").startsWith("video/") || /\.(mp4|mov|webm|m4v|mkv)$/i.test(f.name || "")));
+      return Boolean(f && ((f.type || "").startsWith("video/") || /\.(mp4|mov|webm|m4v|mkv|wmv|avi|flv|ts)$/i.test(f.name || "")));
     }
 
     function closeTrimmer() {
@@ -1757,17 +1757,43 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       if (stagedFiles.length !== 1) return;
       const file = stagedFiles[0];
       remuxBtn.disabled = true;
+      trimToggleBtn.disabled = true;
       uploadPrivateBtn.disabled = true;
       uploadFeedBtn.disabled = true;
-      setStatus("Loading lossless remuxer...");
+      setStatus("Loading converter (first time takes ~3s)...");
       try {
         const ff = await loadFFmpeg();
-        setStatus("Converting " + file.name + " to .mp4 (lossless)...");
         const ext = (file.name.match(/\.[a-z0-9]+$/i) || [".mkv"])[0].toLowerCase();
-        const inName = "remux_in" + ext;
-        const outName = "remux_out.mp4";
+        const inName = "conv_in" + ext;
+        const outName = "conv_out.mp4";
         await ff.writeFile(inName, new Uint8Array(await file.arrayBuffer()));
-        await ff.exec(["-i", inName, "-c", "copy", "-movflags", "+faststart", outName]);
+
+        const canTryFastRemux = /\.(mkv|mov|flv|ts|m4v)$/i.test(ext);
+        let converted = false;
+
+        if (canTryFastRemux) {
+          setStatus("Converting " + file.name + " to .mp4 (fast lossless remux)...");
+          const code = await ff.exec(["-i", inName, "-c", "copy", "-movflags", "+faststart", outName]);
+          if (code === 0) converted = true;
+        }
+
+        if (!converted) {
+          await ff.deleteFile(outName).catch(() => {});
+          setStatus("Re-encoding " + file.name + " to H.264 .mp4 (may take a moment)...");
+          const code = await ff.exec([
+            "-i", inName,
+            "-c:v", "libx264",
+            "-preset", "ultrafast",
+            "-crf", "22",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac",
+            "-b:a", "192k",
+            "-movflags", "+faststart",
+            outName,
+          ]);
+          if (code !== 0) throw new Error("FFmpeg exited with code " + code);
+        }
+
         const outData = await ff.readFile(outName);
         await ff.deleteFile(inName).catch(() => {});
         await ff.deleteFile(outName).catch(() => {});
@@ -1781,6 +1807,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
         setStatus("Convert failed: " + (err.message || err) + " (original kept)", true);
       } finally {
         remuxBtn.disabled = false;
+        trimToggleBtn.disabled = false;
         uploadPrivateBtn.disabled = false;
         uploadFeedBtn.disabled = false;
       }
@@ -1801,9 +1828,9 @@ export function renderHomeHtml(siteName: string, origin: string): string {
           ? stagedFiles[0].name + " · " + fmtSize(stagedFiles[0].size)
           : stagedFiles.length + " files selected · " + fmtSize(total);
       const singleVideo = stagedFiles.length === 1 && isVideoFile(stagedFiles[0]);
+      const isMp4 = singleVideo && /\.mp4$/i.test(stagedFiles[0].name || "");
       trimToggleBtn.style.display = singleVideo ? "inline-block" : "none";
-      remuxBtn.style.display =
-        singleVideo && /\.(mkv|mov|flv|ts)$/i.test(stagedFiles[0].name || "") ? "inline-block" : "none";
+      remuxBtn.style.display = singleVideo && !isMp4 ? "inline-block" : "none";
       stagedBar.classList.add("show");
       uploadActions.classList.add("show");
     }
