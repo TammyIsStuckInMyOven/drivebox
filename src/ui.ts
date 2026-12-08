@@ -794,6 +794,12 @@ export function renderHomeHtml(siteName: string, origin: string): string {
           </div>
         </form>
       </details>
+
+      <div style="margin-top:20px;font-size:12px;color:var(--muted);">
+        <a href="https://github.com/TammyIsStuckInMyOven/drivebox" target="_blank" rel="noreferrer" style="color:inherit;text-decoration:none;" onmouseover="this.style.color='var(--fg)'" onmouseout="this.style.color='var(--muted)'">
+          self-host your own on github &nearr;
+        </a>
+      </div>
     </div>
 
     <!-- Unlocked Upload Workspace -->
