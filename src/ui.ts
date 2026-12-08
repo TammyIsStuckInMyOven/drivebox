@@ -151,6 +151,69 @@ export function renderHomeHtml(siteName: string, origin: string): string {
     .gate-msg.err { color: var(--danger); }
     .gate-msg.ok { color: var(--ok); }
 
+    /* Subtle apply dropdown on lock screen */
+    .apply-details {
+      margin-top: 20px;
+      border-top: 1px solid var(--border);
+      padding-top: 14px;
+    }
+    .apply-details summary {
+      list-style: none;
+      cursor: pointer;
+      font-size: 12px;
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      user-select: none;
+      transition: color 0.12s ease;
+    }
+    .apply-details summary::-webkit-details-marker { display: none; }
+    .apply-details summary:hover { color: var(--fg); }
+    .apply-details summary::before {
+      content: "▸";
+      font-size: 10px;
+      transition: transform 0.15s ease;
+    }
+    .apply-details[open] summary::before { transform: rotate(90deg); }
+    .apply-form {
+      margin-top: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      animation: revealUp 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    .apply-form textarea {
+      min-height: 68px;
+      resize: vertical;
+      font-size: 13px;
+    }
+    .apply-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .app-item {
+      padding: 10px 0;
+      border-bottom: 1px solid var(--border);
+      font-size: 13px;
+    }
+    .app-item:last-child { border-bottom: none; }
+    .app-top {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .app-reason {
+      margin-top: 4px;
+      font-size: 12px;
+      color: var(--muted);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
     @keyframes shake {
       0%, 100% { transform: translateX(0); }
       20% { transform: translateX(-6px); }
@@ -414,13 +477,27 @@ export function renderHomeHtml(siteName: string, origin: string): string {
     </header>
 
     <!-- Passphrase Gate -->
-    <form class="gate" id="gateForm">
-      <div class="row" id="gateRow">
-        <input type="password" id="pass" placeholder="Enter passphrase" autocomplete="current-password" autofocus />
-        <button type="submit" class="btn" id="unlockBtn">Unlock</button>
-      </div>
-      <div class="gate-msg" id="gateMsg"></div>
-    </form>
+    <div class="gate" id="gateWrap">
+      <form id="gateForm">
+        <div class="row" id="gateRow">
+          <input type="password" id="pass" placeholder="Enter passphrase" autocomplete="current-password" autofocus />
+          <button type="submit" class="btn" id="unlockBtn">Unlock</button>
+        </div>
+        <div class="gate-msg" id="gateMsg"></div>
+      </form>
+
+      <details class="apply-details" id="applyDetails">
+        <summary>need a passphrase? request access</summary>
+        <form class="apply-form" id="applyForm">
+          <input type="text" id="applyDiscord" placeholder="Discord username (e.g. username)" maxlength="40" required />
+          <textarea id="applyReason" placeholder="Why do you want access?" maxlength="300" required></textarea>
+          <div class="apply-foot">
+            <span class="gate-msg" id="applyMsg" style="margin:0;"></span>
+            <button type="submit" class="btn" id="applyBtn" style="padding:7px 14px;font-size:12px;">Submit</button>
+          </div>
+        </form>
+      </details>
+    </div>
 
     <!-- Unlocked Upload Workspace -->
     <div class="workspace" id="workspace">
@@ -466,6 +543,14 @@ export function renderHomeHtml(siteName: string, origin: string): string {
         <ul class="file-list" id="fileList"></ul>
       </section>
 
+      <section id="appsSec" style="display:none;">
+        <div class="sec-head">
+          <h2>Access Requests</h2>
+          <span class="exp-tag" id="appsMsg"></span>
+        </div>
+        <ul class="file-list" id="appsList"></ul>
+      </section>
+
       <section id="keysSec" style="display:none;">
         <div class="sec-head">
           <h2>Access Keys (Admin)</h2>
@@ -488,9 +573,15 @@ export function renderHomeHtml(siteName: string, origin: string): string {
 
   <script>
     const ORIGIN = ${JSON.stringify(origin)};
+    const gateWrap = document.getElementById("gateWrap");
     const gateForm = document.getElementById("gateForm");
     const gateRow = document.getElementById("gateRow");
     const gateMsg = document.getElementById("gateMsg");
+    const applyForm = document.getElementById("applyForm");
+    const applyDiscord = document.getElementById("applyDiscord");
+    const applyReason = document.getElementById("applyReason");
+    const applyBtn = document.getElementById("applyBtn");
+    const applyMsg = document.getElementById("applyMsg");
     const passInput = document.getElementById("pass");
     const unlockBtn = document.getElementById("unlockBtn");
     const workspace = document.getElementById("workspace");
@@ -519,6 +610,9 @@ export function renderHomeHtml(siteName: string, origin: string): string {
     const fileList = document.getElementById("fileList");
     const refreshBtn = document.getElementById("refreshBtn");
     const keysSec = document.getElementById("keysSec");
+    const appsSec = document.getElementById("appsSec");
+    const appsList = document.getElementById("appsList");
+    const appsMsg = document.getElementById("appsMsg");
     const addKeyForm = document.getElementById("addKeyForm");
     const keyLabelInput = document.getElementById("keyLabelInput");
     const keyPassInput = document.getElementById("keyPassInput");
@@ -732,16 +826,108 @@ export function renderHomeHtml(siteName: string, origin: string): string {
     async function loadKeys() {
       if (activeRole !== "admin") {
         keysSec.style.display = "none";
+        appsSec.style.display = "none";
         return;
       }
       keysSec.style.display = "block";
       try {
-        const res = await fetch("/api/keys", { headers: { "X-Passphrase": activePass } });
-        if (!res.ok) return;
-        const data = await res.json();
-        renderKeys(data.keys || []);
+        const [kRes, aRes] = await Promise.all([
+          fetch("/api/keys", { headers: { "X-Passphrase": activePass } }),
+          fetch("/api/applications", { headers: { "X-Passphrase": activePass } }),
+        ]);
+        if (kRes.ok) {
+          const data = await kRes.json();
+          renderKeys(data.keys || []);
+        }
+        if (aRes.ok) {
+          const aData = await aRes.json();
+          renderApps(aData.applications || []);
+        }
       } catch (e) {}
     }
+
+    function renderApps(apps) {
+      appsList.innerHTML = "";
+      if (!apps.length) {
+        appsSec.style.display = "none";
+        return;
+      }
+      appsSec.style.display = "block";
+      for (const a of apps) {
+        const li = document.createElement("li");
+        li.className = "app-item";
+        li.innerHTML =
+          '<div class="app-top">' +
+            '<span class="file-name" style="font-weight:500;"></span>' +
+            '<div class="file-actions">' +
+              '<button type="button" class="text-btn approve-app" style="color:var(--ok);">approve</button>' +
+              '<button type="button" class="text-btn del-btn deny-app">deny</button>' +
+            '</div>' +
+          '</div>' +
+          '<p class="app-reason"></p>';
+        li.querySelector(".file-name").textContent = "@" + a.discord;
+        li.querySelector(".app-reason").textContent = a.reason;
+        li.querySelector(".approve-app").onclick = async () => {
+          const res = await fetch("/api/applications/" + encodeURIComponent(a.id), {
+            method: "POST",
+            headers: { "X-Passphrase": activePass },
+          });
+          if (res.ok) {
+            const data = await res.json();
+            renderKeys(data.keys || []);
+            renderApps(data.applications || []);
+            if (data.key && data.key.pass) {
+              try { await navigator.clipboard.writeText(data.key.pass); } catch (e) {}
+              appsMsg.textContent = "approved & copied: " + data.key.pass;
+              setTimeout(() => (appsMsg.textContent = ""), 3500);
+            }
+          }
+        };
+        li.querySelector(".deny-app").onclick = async () => {
+          const res = await fetch("/api/applications/" + encodeURIComponent(a.id), {
+            method: "DELETE",
+            headers: { "X-Passphrase": activePass },
+          });
+          if (res.ok) {
+            const data = await res.json();
+            renderApps(data.applications || []);
+          }
+        };
+        appsList.appendChild(li);
+      }
+    }
+
+    applyForm.onsubmit = async (e) => {
+      e.preventDefault();
+      applyBtn.disabled = true;
+      applyMsg.textContent = "Sending...";
+      applyMsg.className = "gate-msg";
+      try {
+        const res = await fetch("/api/apply", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            discord: applyDiscord.value.trim(),
+            reason: applyReason.value.trim(),
+          }),
+        });
+        if (!res.ok) {
+          applyMsg.textContent = await res.text();
+          applyMsg.className = "gate-msg err";
+          applyBtn.disabled = false;
+          return;
+        }
+        applyDiscord.value = "";
+        applyReason.value = "";
+        applyMsg.textContent = "Request sent — I'll DM you on Discord if approved.";
+        applyMsg.className = "gate-msg ok";
+      } catch (err) {
+        applyMsg.textContent = "Network error.";
+        applyMsg.className = "gate-msg err";
+      } finally {
+        applyBtn.disabled = false;
+      }
+    };
 
     addKeyForm.onsubmit = async (e) => {
       e.preventDefault();
@@ -824,7 +1010,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
         loadKeys();
 
         if (silent) {
-          gateForm.classList.add("hidden");
+          gateWrap.classList.add("hidden");
           workspace.classList.add("open");
           unlockedPill.classList.add("show");
         } else {
@@ -832,10 +1018,10 @@ export function renderHomeHtml(siteName: string, origin: string): string {
           gateMsg.textContent = "Access granted.";
           gateMsg.className = "gate-msg ok";
           setTimeout(() => {
-            gateForm.classList.add("unlocking");
+            gateWrap.classList.add("unlocking");
             setTimeout(() => {
-              gateForm.classList.add("hidden");
-              gateForm.classList.remove("unlocking");
+              gateWrap.classList.add("hidden");
+              gateWrap.classList.remove("unlocking");
               workspace.classList.add("open");
               unlockedPill.classList.add("show");
               unlockBtn.disabled = false;
@@ -867,7 +1053,8 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       workspace.classList.remove("open");
       unlockedPill.classList.remove("show");
       keysSec.style.display = "none";
-      gateForm.classList.remove("hidden");
+      appsSec.style.display = "none";
+      gateWrap.classList.remove("hidden");
       passInput.focus();
     };
 

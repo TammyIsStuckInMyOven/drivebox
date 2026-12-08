@@ -56,7 +56,29 @@ interface FriendKey {
   pass: string;
 }
 
+interface AccessRequest {
+  id: string;
+  discord: string;
+  reason: string;
+  createdAt: number;
+}
+
 const KEYS_KV_KEY = "config:friends";
+const APPS_KV_KEY = "config:applications";
+
+async function getAccessRequests(env: Env): Promise<AccessRequest[]> {
+  const raw = await env.LINKS.get(APPS_KV_KEY);
+  if (!raw) return [];
+  try {
+    return JSON.parse(raw) as AccessRequest[];
+  } catch {
+    return [];
+  }
+}
+
+async function saveAccessRequests(env: Env, apps: AccessRequest[]): Promise<void> {
+  await env.LINKS.put(APPS_KV_KEY, JSON.stringify(apps));
+}
 
 function parseEnvFriends(raw: string | undefined): FriendKey[] {
   const out: FriendKey[] = [];
@@ -665,6 +687,89 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
     }
     await saveFriendKeys(env, next);
     return json({ deleted: true, label, keys: next });
+  }
+
+  // 10. Public access request form (rate-limited per IP)
+  if (pathname === "/api/apply" && request.method === "POST") {
+    const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+    const rlKey = `rl:apply:${ip}`;
+    if (await env.LINKS.get(rlKey)) {
+      return new Response("You already submitted a request recently. Try again later.", { status: 429 });
+    }
+
+    const body = (await request.json()) as { discord?: string; reason?: string };
+    const discord = (body.discord || "").trim().replace(/^@+/, "").slice(0, 40);
+    const reason = (body.reason || "").trim().slice(0, 300);
+    if (!discord || !reason) {
+      return new Response("Please enter your Discord username and a short reason.", { status: 400 });
+    }
+
+    const apps = await getAccessRequests(env);
+    if (apps.length >= 50) {
+      return new Response("Request queue is full right now.", { status: 429 });
+    }
+
+    const entry: AccessRequest = {
+      id: randomSlug(8),
+      discord,
+      reason,
+      createdAt: Date.now(),
+    };
+    await saveAccessRequests(env, [entry, ...apps]);
+    await env.LINKS.put(rlKey, "1", { expirationTtl: 300 });
+    return json({ ok: true, id: entry.id });
+  }
+
+  // 11. Admin-only: list / approve / deny access requests
+  if (pathname === "/api/applications" && request.method === "GET") {
+    const auth = await authenticate(request, env);
+    if (!auth) return new Response("Unauthorized", { status: 401 });
+    if (auth.role !== "admin") return new Response("Forbidden", { status: 403 });
+    const applications = await getAccessRequests(env);
+    return json({ applications });
+  }
+
+  if (pathname.startsWith("/api/applications/") && request.method === "POST") {
+    const auth = await authenticate(request, env);
+    if (!auth) return new Response("Unauthorized", { status: 401 });
+    if (auth.role !== "admin") return new Response("Forbidden", { status: 403 });
+
+    const id = pathname.slice("/api/applications/".length).split("/")[0];
+    const apps = await getAccessRequests(env);
+    const app = apps.find((a) => a.id === id);
+    if (!app) return new Response("Request not found.", { status: 404 });
+
+    let baseLabel = app.discord.toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 20) || "guest";
+    if (baseLabel === "admin") baseLabel = "user";
+
+    const keys = await getFriendKeys(env);
+    let label = baseLabel;
+    let suffix = 2;
+    while (keys.some((k) => k.label === label)) {
+      label = `${baseLabel.slice(0, 18)}${suffix++}`;
+    }
+
+    const numBytes = new Uint16Array(1);
+    crypto.getRandomValues(numBytes);
+    const rand4 = String(1000 + (numBytes[0] % 9000));
+    const pass = `${label}-${rand4}`;
+
+    const nextKeys = [...keys, { label, pass }];
+    const nextApps = apps.filter((a) => a.id !== id);
+    await Promise.all([saveFriendKeys(env, nextKeys), saveAccessRequests(env, nextApps)]);
+    return json({ approved: true, key: { label, pass }, keys: nextKeys, applications: nextApps });
+  }
+
+  if (pathname.startsWith("/api/applications/") && request.method === "DELETE") {
+    const auth = await authenticate(request, env);
+    if (!auth) return new Response("Unauthorized", { status: 401 });
+    if (auth.role !== "admin") return new Response("Forbidden", { status: 403 });
+
+    const id = pathname.slice("/api/applications/".length).split("/")[0];
+    const apps = await getAccessRequests(env);
+    const nextApps = apps.filter((a) => a.id !== id);
+    await saveAccessRequests(env, nextApps);
+    return json({ deleted: true, applications: nextApps });
   }
 
   return new Response("Not found", { status: 404 });
