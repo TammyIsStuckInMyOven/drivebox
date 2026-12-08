@@ -781,6 +781,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       <div class="staged-bar" id="stagedBar">
         <span class="staged-name" id="stagedName"></span>
         <div class="head-actions" style="gap:10px;">
+          <button type="button" class="text-btn" id="shrinkBtn" style="display:none;">shrink for discord</button>
           <button type="button" class="text-btn" id="remuxBtn" style="display:none;">convert to .mp4</button>
           <button type="button" class="text-btn" id="trimToggleBtn" style="display:none;">trim clip</button>
           <button type="button" class="text-btn" id="clearStagedBtn">clear</button>
@@ -908,6 +909,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
     const fileInput = document.getElementById("fileInput");
     const stagedBar = document.getElementById("stagedBar");
     const stagedName = document.getElementById("stagedName");
+    const shrinkBtn = document.getElementById("shrinkBtn");
     const remuxBtn = document.getElementById("remuxBtn");
     const trimToggleBtn = document.getElementById("trimToggleBtn");
     const clearStagedBtn = document.getElementById("clearStagedBtn");
@@ -1079,6 +1081,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
             (exp ? '<span class="exp-tag">' + exp + '</span>' : '') +
           '</div>' +
           '<div class="file-actions">' +
+            (f.views > 0 ? '<span class="exp-tag">' + f.views + (f.views === 1 ? ' view' : ' views') + '</span>' : '') +
             '<span>' + fmtSize(f.size) + '</span>' +
             (kind ? '<button type="button" class="text-btn prev-btn">preview</button>' : '') +
             '<button type="button" class="text-btn feed-row-btn">' + (f.inFeed ? 'unshare' : 'feed') + '</button>' +
@@ -1258,9 +1261,17 @@ export function renderHomeHtml(siteName: string, origin: string): string {
               '<button type="button" class="text-btn copy-feed">copy</button>' +
               (item.canRemove ? '<button type="button" class="text-btn del-btn rm-feed">remove</button>' : '') +
             '</div>';
+          const v = Number(item.views || 0);
           meta.querySelector(".feed-title").textContent = item.title || item.name;
           meta.querySelector(".feed-by").textContent =
-            "shared by " + (item.sharedBy || "someone") + " · " + fmtAgo(item.sharedAt) + (item.size ? " · " + fmtSize(item.size) : "");
+            "shared by " +
+            (item.sharedBy || "someone") +
+            " · " +
+            fmtAgo(item.sharedAt) +
+            " · " +
+            v +
+            (v === 1 ? " view" : " views") +
+            (item.size ? " · " + fmtSize(item.size) : "");
 
           meta.querySelector(".copy-feed").onclick = async (ev) => {
             await navigator.clipboard.writeText(item.url);
@@ -1753,6 +1764,101 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       }
     };
 
+    function getVideoDuration(file) {
+      return new Promise((resolve) => {
+        const v = document.createElement("video");
+        const u = URL.createObjectURL(file);
+        v.preload = "metadata";
+        v.onloadedmetadata = () => {
+          const d = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 30;
+          URL.revokeObjectURL(u);
+          resolve(d);
+        };
+        v.onerror = () => {
+          URL.revokeObjectURL(u);
+          resolve(30);
+        };
+        v.src = u;
+      });
+    }
+
+    shrinkBtn.onclick = async () => {
+      if (stagedFiles.length !== 1 || !isVideoFile(stagedFiles[0])) return;
+      const file = stagedFiles[0];
+      shrinkBtn.disabled = true;
+      remuxBtn.disabled = true;
+      trimToggleBtn.disabled = true;
+      uploadPrivateBtn.disabled = true;
+      uploadFeedBtn.disabled = true;
+      setStatus("Loading compressor (first time takes ~3s)...");
+      progWrap.style.display = "block";
+      progBar.style.width = "0%";
+
+      let onProg = null;
+      try {
+        const dur = await getVideoDuration(file);
+        // Target ~8.5 MB for clips <= 60s (fits even free Discord) or ~40 MB for longer clips (fits Discord embed proxy)
+        const targetMB = dur <= 60 ? 8.5 : 40;
+        const audioKbps = 128;
+        const totalKbps = Math.floor((targetMB * 8192) / Math.max(dur, 1));
+        const videoKbps = Math.max(350, Math.min(4500, totalKbps - audioKbps));
+
+        const ff = await loadFFmpeg();
+        onProg = ({ progress }) => {
+          const pct = Math.max(0, Math.min(100, Math.round((progress || 0) * 100)));
+          progBar.style.width = pct + "%";
+          setStatus("Shrinking for Discord (" + pct + "%)...");
+        };
+        ff.on("progress", onProg);
+
+        setStatus("Shrinking " + fmtSize(file.size) + " → ~" + targetMB + " MB for Discord...");
+        const ext = (file.name.match(/\.[a-z0-9]+$/i) || [".mp4"])[0].toLowerCase();
+        const inName = "shrink_in" + ext;
+        const outName = "shrink_out.mp4";
+        await ff.writeFile(inName, new Uint8Array(await file.arrayBuffer()));
+        const code = await ff.exec([
+          "-i", inName,
+          "-c:v", "libx264",
+          "-preset", "ultrafast",
+          "-b:v", videoKbps + "k",
+          "-maxrate", Math.round(videoKbps * 1.2) + "k",
+          "-bufsize", Math.round(videoKbps * 2) + "k",
+          "-vf", "scale='min(1280,iw)':-2",
+          "-pix_fmt", "yuv420p",
+          "-c:a", "aac",
+          "-b:a", audioKbps + "k",
+          "-movflags", "+faststart",
+          outName,
+        ]);
+        if (code !== 0) throw new Error("FFmpeg exited with code " + code);
+
+        const outData = await ff.readFile(outName);
+        await ff.deleteFile(inName).catch(() => {});
+        await ff.deleteFile(outName).catch(() => {});
+
+        const baseName = file.name.replace(/\.[^.]+$/, "");
+        const shrunkFile = new File([outData.buffer], baseName + "-discord.mp4", { type: "video/mp4" });
+        const origSize = file.size;
+        stagedFiles = [shrunkFile];
+        closeTrimmer();
+        updateStagedUI();
+        progBar.style.width = "100%";
+        setStatus("Shrunk " + fmtSize(origSize) + " → " + fmtSize(shrunkFile.size) + " — ready for Discord!");
+      } catch (err) {
+        setStatus("Shrink failed: " + (err.message || err) + " (original kept)", true);
+      } finally {
+        if (ffmpegInstance && onProg) {
+          try { ffmpegInstance.off("progress", onProg); } catch (e) {}
+        }
+        shrinkBtn.disabled = false;
+        remuxBtn.disabled = false;
+        trimToggleBtn.disabled = false;
+        uploadPrivateBtn.disabled = false;
+        uploadFeedBtn.disabled = false;
+        setTimeout(() => { progWrap.style.display = "none"; }, 600);
+      }
+    };
+
     remuxBtn.onclick = async () => {
       if (stagedFiles.length !== 1) return;
       const file = stagedFiles[0];
@@ -1817,6 +1923,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       if (!stagedFiles.length) {
         stagedBar.classList.remove("show");
         uploadActions.classList.remove("show");
+        shrinkBtn.style.display = "none";
         remuxBtn.style.display = "none";
         trimToggleBtn.style.display = "none";
         closeTrimmer();
@@ -1830,6 +1937,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       const singleVideo = stagedFiles.length === 1 && isVideoFile(stagedFiles[0]);
       const isMp4 = singleVideo && /\.mp4$/i.test(stagedFiles[0].name || "");
       trimToggleBtn.style.display = singleVideo ? "inline-block" : "none";
+      shrinkBtn.style.display = singleVideo && stagedFiles[0].size > 10 * 1024 * 1024 ? "inline-block" : "none";
       remuxBtn.style.display = singleVideo && !isMp4 ? "inline-block" : "none";
       stagedBar.classList.add("show");
       uploadActions.classList.add("show");

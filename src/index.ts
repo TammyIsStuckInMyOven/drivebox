@@ -96,6 +96,24 @@ async function saveFeedItems(env: Env, items: FeedItem[]): Promise<void> {
   await env.LINKS.put(FEED_KV_KEY, JSON.stringify(items.slice(0, 100)));
 }
 
+async function incrementView(env: Env, driveId: string): Promise<void> {
+  try {
+    const key = `v:${driveId}`;
+    const cur = Number((await env.LINKS.get(key)) || 0);
+    await env.LINKS.put(key, String(cur + 1));
+  } catch {
+    // ignore KV write errors on view count
+  }
+}
+
+async function getViews(env: Env, driveId: string): Promise<number> {
+  try {
+    return Number((await env.LINKS.get(`v:${driveId}`)) || 0);
+  } catch {
+    return 0;
+  }
+}
+
 async function getAccessRequests(env: Env): Promise<AccessRequest[]> {
   const raw = await env.LINKS.get(APPS_KV_KEY);
   if (!raw) return [];
@@ -367,11 +385,17 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
     }
 
     // Check Cloudflare edge cache for non-range, non-expiring, non-bot-embed requests
+    const isInitialPlay = !rangeHeader || /^bytes=0-/i.test(rangeHeader);
+    const shouldCountView = request.method === "GET" && !isDiscordBot && isInitialPlay;
+
     const cache = caches.default;
     const cacheKey = new Request(url.toString(), { method: "GET" });
     if (!isExpiring && !rangeHeader && request.method === "GET" && (!isDiscordBot || isRaw)) {
       const cached = await cache.match(cacheKey);
-      if (cached) return cached;
+      if (cached) {
+        if (shouldCountView) ctx.waitUntil(incrementView(env, driveId));
+        return cached;
+      }
     }
 
     // Verify file exists in Drivebox folder if not from KV or if metadata is missing
@@ -471,6 +495,9 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
     const sizeNum = Number(fileSize || 0);
     if (!isExpiring && !rangeHeader && driveRes.status === 200 && sizeNum > 0 && sizeNum <= 50 * 1024 * 1024) {
       ctx.waitUntil(cache.put(cacheKey, response.clone()));
+    }
+    if (shouldCountView) {
+      ctx.waitUntil(incrementView(env, driveId));
     }
 
     return response;
@@ -690,7 +717,10 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
 
     const mapped = await Promise.all(
       rawFiles.map(async (f) => {
-        const revRaw = await env.LINKS.get(`d:${f.id}`);
+        const [revRaw, views] = await Promise.all([
+          env.LINKS.get(`d:${f.id}`),
+          getViews(env, f.id),
+        ]);
         let slug: string | undefined;
         let expiresAt: number | undefined;
         let uploadedBy: string | undefined;
@@ -715,6 +745,7 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
           expiresAt,
           uploadedBy,
           canDelete,
+          views,
           inFeed: feedSet.has(f.id),
           url: `${url.origin}/f/${key}${extractExtension(f.name)}`,
         };
@@ -753,6 +784,7 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
 
     if (slugToDelete) await env.LINKS.delete(`s:${slugToDelete}`);
     if (revRaw) await env.LINKS.delete(`d:${fileId}`);
+    await env.LINKS.delete(`v:${fileId}`);
     const feed = await getFeedItems(env);
     if (feed.some((x) => x.driveId === fileId)) {
       await saveFeedItems(env, feed.filter((x) => x.driveId !== fileId));
@@ -902,17 +934,21 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
     if (!auth) return new Response("Unauthorized", { status: 401 });
 
     const items = await getFeedItems(env);
-    const enriched = items.map((item) => {
-      const ext = extractExtension(item.name);
-      const sharedBy = item.sharedBy === "admin" ? "revident" : item.sharedBy;
-      return {
-        ...item,
-        sharedBy,
-        url: `${url.origin}/f/${item.slug}${ext}`,
-        rawUrl: `${url.origin}/raw/${item.slug}${ext}`,
-        canRemove: auth.role === "admin" || sharedBy === auth.label,
-      };
-    });
+    const enriched = await Promise.all(
+      items.map(async (item) => {
+        const ext = extractExtension(item.name);
+        const sharedBy = item.sharedBy === "admin" ? "revident" : item.sharedBy;
+        const views = await getViews(env, item.driveId);
+        return {
+          ...item,
+          sharedBy,
+          views,
+          url: `${url.origin}/f/${item.slug}${ext}`,
+          rawUrl: `${url.origin}/raw/${item.slug}${ext}`,
+          canRemove: auth.role === "admin" || sharedBy === auth.label,
+        };
+      })
+    );
     return json({ items: enriched });
   }
 
