@@ -1673,8 +1673,8 @@ export function renderHomeHtml(siteName: string, origin: string): string {
 
     async function loadFFmpeg() {
       if (ffmpegInstance) return ffmpegInstance;
-      const base = "https://unpkg.com/@ffmpeg/ffmpeg@0.12.10/dist/umd";
-      const coreBase = "https://unpkg.com/@ffmpeg/core@0.12.6/dist/umd";
+      const base = "https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/umd";
+      const coreBase = "https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/esm";
       if (!window.FFmpegWASM) {
         await new Promise((resolve, reject) => {
           const s = document.createElement("script");
