@@ -411,40 +411,6 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
     }
 
     const contentType = resolveMimeType(fileName, driveMime);
-
-    // Serve OpenGraph video embed HTML to Discordbot on /f/ video links
-    if (!isRaw && isDiscordBot && contentType.startsWith("video/")) {
-      const rawUrl = `${url.origin}/raw/${keyPart}${extractExtension(fileName)}`;
-      const title = escapeHtml(fileName || "video");
-      const html = `<!doctype html>
-<html>
-<head>
-  <meta charset="utf-8" />
-  <meta property="og:site_name" content="${escapeHtml(env.SITE_NAME || "drivebox")}" />
-  <meta property="og:title" content="${title}" />
-  <meta property="og:type" content="video.other" />
-  <meta property="og:url" content="${escapeHtml(url.toString())}" />
-  <meta property="og:video" content="${escapeHtml(rawUrl)}" />
-  <meta property="og:video:url" content="${escapeHtml(rawUrl)}" />
-  <meta property="og:video:secure_url" content="${escapeHtml(rawUrl)}" />
-  <meta property="og:video:type" content="${escapeHtml(contentType)}" />
-  <meta property="og:video:width" content="1280" />
-  <meta property="og:video:height" content="720" />
-  <meta name="twitter:card" content="player" />
-  <meta name="twitter:player:stream" content="${escapeHtml(rawUrl)}" />
-  <meta name="twitter:player:stream:content_type" content="${escapeHtml(contentType)}" />
-</head>
-<body></body>
-</html>`;
-      return new Response(request.method === "HEAD" ? null : html, {
-        status: 200,
-        headers: {
-          "Content-Type": "text/html; charset=utf-8",
-          "Cache-Control": isExpiring ? "no-store" : "public, max-age=3600",
-        },
-      });
-    }
-
     const cacheControl = isExpiring
       ? "no-store"
       : "public, max-age=31536000, immutable";
