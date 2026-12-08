@@ -453,21 +453,26 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
     const disposition = isDangerous
       ? `attachment; filename="${safeDownloadName(fileName)}"`
       : `inline; filename="${safeDownloadName(fileName)}"`;
-    const csp = isDangerous
-      ? "sandbox; default-src 'none';"
-      : "default-src 'none'; media-src 'self' data: blob:; img-src 'self' data: blob:; style-src 'unsafe-inline';";
 
-    if (request.method === "HEAD") {
-      const headers = new Headers({
+    const buildMediaHeaders = (len?: string | null, range?: string | null) => {
+      const h = new Headers({
         "Content-Type": contentType,
         "Accept-Ranges": "bytes",
         "Cache-Control": cacheControl,
         "Content-Disposition": disposition,
         "X-Content-Type-Options": "nosniff",
-        "Content-Security-Policy": csp,
+        "Access-Control-Allow-Origin": "*",
       });
-      if (fileSize) headers.set("Content-Length", fileSize);
-      return new Response(null, { status: 200, headers });
+      if (isDangerous) {
+        h.set("Content-Security-Policy", "sandbox; default-src 'none';");
+      }
+      if (len) h.set("Content-Length", len);
+      if (range) h.set("Content-Range", range);
+      return h;
+    };
+
+    if (request.method === "HEAD") {
+      return new Response(null, { status: 200, headers: buildMediaHeaders(fileSize) });
     }
 
     const driveRes = await fetchFileStream(env, driveId, rangeHeader);
@@ -475,18 +480,10 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
       return new Response("Not found", { status: driveRes.status === 404 ? 404 : 502 });
     }
 
-    const headers = new Headers({
-      "Content-Type": contentType,
-      "Accept-Ranges": "bytes",
-      "Cache-Control": cacheControl,
-      "Content-Disposition": disposition,
-      "X-Content-Type-Options": "nosniff",
-      "Content-Security-Policy": csp,
-    });
-    const contentLength = driveRes.headers.get("Content-Length") || fileSize;
-    if (contentLength) headers.set("Content-Length", contentLength);
-    const contentRange = driveRes.headers.get("Content-Range");
-    if (contentRange) headers.set("Content-Range", contentRange);
+    const headers = buildMediaHeaders(
+      driveRes.headers.get("Content-Length") || fileSize,
+      driveRes.headers.get("Content-Range")
+    );
 
     const response = new Response(driveRes.body, {
       status: driveRes.status,
