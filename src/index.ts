@@ -385,8 +385,9 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
     }
 
     // Check Cloudflare edge cache for non-range, non-expiring, non-bot-embed requests
+    const isPreview = url.searchParams.get("preview") === "1";
     const isInitialPlay = !rangeHeader || /^bytes=0-/i.test(rangeHeader);
-    const shouldCountView = request.method === "GET" && !isDiscordBot && isInitialPlay;
+    const shouldCountView = request.method === "GET" && !isDiscordBot && !isPreview && isInitialPlay;
 
     const cache = caches.default;
     const cacheKey = new Request(url.toString(), { method: "GET" });
@@ -939,6 +940,15 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
     const nextApps = apps.filter((a) => a.id !== id);
     await saveAccessRequests(env, nextApps);
     return json({ deleted: true, applications: nextApps });
+  }
+
+  // 12b. Explicit view beacon when a user presses Play on a Feed/preview video
+  if (pathname.startsWith("/api/view/") && request.method === "POST") {
+    const auth = await authenticate(request, env);
+    if (!auth) return new Response("Unauthorized", { status: 401 });
+    const driveId = decodeURIComponent(pathname.slice("/api/view/".length)).trim();
+    if (driveId) ctx.waitUntil(incrementView(env, driveId));
+    return json({ ok: true });
   }
 
   // 12. Shared Highlights Feed (opt-in per clip)

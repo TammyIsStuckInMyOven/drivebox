@@ -1107,7 +1107,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
                 previewPane.appendChild(img);
               } else if (kind === "video") {
                 const vid = document.createElement("video");
-                vid.src = url.replace("/f/", "/raw/");
+                vid.src = url.replace("/f/", "/raw/") + "?preview=1";
                 vid.controls = true;
                 vid.preload = "metadata";
                 previewPane.appendChild(vid);
@@ -1226,9 +1226,18 @@ export function renderHomeHtml(siteName: string, origin: string): string {
             const media = document.createElement("div");
             media.className = "feed-media";
             const vid = document.createElement("video");
-            vid.src = item.rawUrl;
+            vid.src = item.rawUrl + "?preview=1";
             vid.controls = true;
             vid.preload = "metadata";
+            let counted = false;
+            vid.onplay = () => {
+              if (counted) return;
+              counted = true;
+              fetch("/api/view/" + encodeURIComponent(item.driveId), {
+                method: "POST",
+                headers: { "X-Passphrase": activePass },
+              }).catch(() => {});
+            };
             media.appendChild(vid);
             card.appendChild(media);
           } else if (kind === "image") {
