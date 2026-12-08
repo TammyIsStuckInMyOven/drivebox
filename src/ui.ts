@@ -781,6 +781,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       <div class="staged-bar" id="stagedBar">
         <span class="staged-name" id="stagedName"></span>
         <div class="head-actions" style="gap:10px;">
+          <button type="button" class="text-btn" id="remuxBtn" style="display:none;">convert to .mp4</button>
           <button type="button" class="text-btn" id="trimToggleBtn" style="display:none;">trim clip</button>
           <button type="button" class="text-btn" id="clearStagedBtn">clear</button>
         </div>
@@ -907,6 +908,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
     const fileInput = document.getElementById("fileInput");
     const stagedBar = document.getElementById("stagedBar");
     const stagedName = document.getElementById("stagedName");
+    const remuxBtn = document.getElementById("remuxBtn");
     const trimToggleBtn = document.getElementById("trimToggleBtn");
     const clearStagedBtn = document.getElementById("clearStagedBtn");
     const trimmerBox = document.getElementById("trimmerBox");
@@ -1019,7 +1021,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
     function isPreviewable(name, mime) {
       const lower = (name || "").toLowerCase();
       if ((mime || "").startsWith("image/") || /\.(png|jpe?g|gif|webp)$/.test(lower)) return "image";
-      if ((mime || "").startsWith("video/") || /\.(mp4|mov|webm|m4v)$/.test(lower)) return "video";
+      if ((mime || "").startsWith("video/") || /\.(mp4|mov|webm|m4v|mkv)$/.test(lower)) return "video";
       if ((mime || "").startsWith("text/") || /\.(txt|md|json|js|ts|py|log)$/.test(lower)) return "text";
       return null;
     }
@@ -1751,10 +1753,44 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       }
     };
 
+    remuxBtn.onclick = async () => {
+      if (stagedFiles.length !== 1) return;
+      const file = stagedFiles[0];
+      remuxBtn.disabled = true;
+      uploadPrivateBtn.disabled = true;
+      uploadFeedBtn.disabled = true;
+      setStatus("Loading lossless remuxer...");
+      try {
+        const ff = await loadFFmpeg();
+        setStatus("Converting " + file.name + " to .mp4 (lossless)...");
+        const ext = (file.name.match(/\.[a-z0-9]+$/i) || [".mkv"])[0].toLowerCase();
+        const inName = "remux_in" + ext;
+        const outName = "remux_out.mp4";
+        await ff.writeFile(inName, new Uint8Array(await file.arrayBuffer()));
+        await ff.exec(["-i", inName, "-c", "copy", "-movflags", "+faststart", outName]);
+        const outData = await ff.readFile(outName);
+        await ff.deleteFile(inName).catch(() => {});
+        await ff.deleteFile(outName).catch(() => {});
+        const baseName = file.name.replace(/\.[^.]+$/, "");
+        const mp4File = new File([outData.buffer], baseName + ".mp4", { type: "video/mp4" });
+        stagedFiles = [mp4File];
+        closeTrimmer();
+        updateStagedUI();
+        setStatus("Converted to .mp4 (" + fmtSize(mp4File.size) + ") — ready for Discord & Feed.");
+      } catch (err) {
+        setStatus("Convert failed: " + (err.message || err) + " (original kept)", true);
+      } finally {
+        remuxBtn.disabled = false;
+        uploadPrivateBtn.disabled = false;
+        uploadFeedBtn.disabled = false;
+      }
+    };
+
     function updateStagedUI() {
       if (!stagedFiles.length) {
         stagedBar.classList.remove("show");
         uploadActions.classList.remove("show");
+        remuxBtn.style.display = "none";
         trimToggleBtn.style.display = "none";
         closeTrimmer();
         return;
@@ -1764,8 +1800,10 @@ export function renderHomeHtml(siteName: string, origin: string): string {
         stagedFiles.length === 1
           ? stagedFiles[0].name + " · " + fmtSize(stagedFiles[0].size)
           : stagedFiles.length + " files selected · " + fmtSize(total);
-      trimToggleBtn.style.display =
-        stagedFiles.length === 1 && isVideoFile(stagedFiles[0]) ? "inline-block" : "none";
+      const singleVideo = stagedFiles.length === 1 && isVideoFile(stagedFiles[0]);
+      trimToggleBtn.style.display = singleVideo ? "inline-block" : "none";
+      remuxBtn.style.display =
+        singleVideo && /\.(mkv|mov|flv|ts)$/i.test(stagedFiles[0].name || "") ? "inline-block" : "none";
       stagedBar.classList.add("show");
       uploadActions.classList.add("show");
     }

@@ -31,6 +31,7 @@ const EXT_MIME: Record<string, string> = {
   ".m4v": "video/mp4",
   ".mov": "video/mp4",
   ".webm": "video/webm",
+  ".mkv": "video/x-matroska",
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
