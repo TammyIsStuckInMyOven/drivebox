@@ -412,6 +412,49 @@ export function renderHomeHtml(siteName: string, origin: string): string {
     .dropzone p { font-size: 14px; color: var(--fg); }
     .dropzone span { display: block; margin-top: 4px; font-size: 12px; color: var(--muted); }
 
+    .staged-bar {
+      display: none;
+      margin-top: 10px;
+      padding: 8px 12px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 13px;
+      animation: fadeIn 0.18s ease both;
+    }
+    .staged-bar.show { display: flex; }
+    .staged-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--fg);
+    }
+    .upload-actions {
+      display: none;
+      margin-top: 10px;
+      gap: 8px;
+      align-items: center;
+    }
+    .upload-actions.show { display: flex; }
+    .btn-ghost {
+      background: transparent;
+      color: var(--fg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 14px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+    .btn-ghost:hover {
+      background: var(--hover);
+      border-color: var(--muted);
+    }
+    .btn-ghost:disabled { opacity: 0.55; cursor: default; }
+
     /* Compact upload options */
     .opts {
       margin-top: 10px;
@@ -675,23 +718,29 @@ export function renderHomeHtml(siteName: string, origin: string): string {
     <div class="workspace" id="workspace">
       <div class="dropzone" id="dropzone" style="margin-top:24px;">
         <p>Drop files here, click to browse, or paste (Ctrl+V)</p>
-        <span>Short links for Discord embeds, ShareX &amp; text pastes</span>
+        <span>Pick a file, set your options, then choose Upload or Upload to Feed</span>
         <input type="file" id="fileInput" hidden multiple />
       </div>
 
+      <div class="staged-bar" id="stagedBar">
+        <span class="staged-name" id="stagedName"></span>
+        <button type="button" class="text-btn" id="clearStagedBtn">clear</button>
+      </div>
+
       <div class="opts">
-        <input type="text" id="slugInput" placeholder="custom slug (optional)" maxlength="48" />
+        <input type="text" id="slugInput" placeholder="custom slug / feed name" maxlength="48" />
         <select id="expirySelect" title="Link expiration">
           <option value="">permanent</option>
           <option value="1h">expires in 1h</option>
           <option value="24h">expires in 24h</option>
           <option value="7d">expires in 7d</option>
         </select>
-        <label class="feed-toggle">
-          <input type="checkbox" id="postFeedCheck" />
-          <span>post to feed</span>
-        </label>
         <button type="button" class="text-btn" id="pasteToggleBtn">paste text</button>
+      </div>
+
+      <div class="upload-actions" id="uploadActions">
+        <button type="button" class="btn" id="uploadPrivateBtn" style="padding:8px 14px;">Upload</button>
+        <button type="button" class="btn-ghost" id="uploadFeedBtn">Upload to Feed</button>
       </div>
 
       <div class="paste-box" id="pasteBox">
@@ -775,9 +824,14 @@ export function renderHomeHtml(siteName: string, origin: string): string {
 
     const dropzone = document.getElementById("dropzone");
     const fileInput = document.getElementById("fileInput");
+    const stagedBar = document.getElementById("stagedBar");
+    const stagedName = document.getElementById("stagedName");
+    const clearStagedBtn = document.getElementById("clearStagedBtn");
+    const uploadActions = document.getElementById("uploadActions");
+    const uploadPrivateBtn = document.getElementById("uploadPrivateBtn");
+    const uploadFeedBtn = document.getElementById("uploadFeedBtn");
     const slugInput = document.getElementById("slugInput");
     const expirySelect = document.getElementById("expirySelect");
-    const postFeedCheck = document.getElementById("postFeedCheck");
     const feedSidebar = document.getElementById("feedSidebar");
     const feedHeading = document.getElementById("feedHeading");
     const refreshFeedBtn = document.getElementById("refreshFeedBtn");
@@ -815,6 +869,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
     let activePass = "";
     let activeRole = "friend";
     let allFiles = [];
+    let stagedFiles = [];
 
     function updateThemeLabel() {
       themeBtn.textContent = document.documentElement.classList.contains("dark") ? "light" : "dark";
@@ -1029,15 +1084,6 @@ export function renderHomeHtml(siteName: string, origin: string): string {
 
     searchInput.oninput = () => renderFiles(allFiles);
     uploaderFilter.onchange = () => renderFiles(allFiles);
-
-    postFeedCheck.onchange = () => {
-      slugInput.placeholder = postFeedCheck.checked
-        ? "slug / feed name (required)"
-        : "custom slug (optional)";
-      if (postFeedCheck.checked && !slugInput.value.trim()) {
-        slugInput.focus();
-      }
-    };
 
     collapseFeedBtn.onclick = () => {
       feedSidebar.classList.add("collapsed");
@@ -1452,17 +1498,45 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       } catch (e) {}
     }
 
-    async function uploadFile(file) {
+    function updateStagedUI() {
+      if (!stagedFiles.length) {
+        stagedBar.classList.remove("show");
+        uploadActions.classList.remove("show");
+        return;
+      }
+      const total = stagedFiles.reduce((acc, f) => acc + (f.size || 0), 0);
+      stagedName.textContent =
+        stagedFiles.length === 1
+          ? stagedFiles[0].name + " · " + fmtSize(stagedFiles[0].size)
+          : stagedFiles.length + " files selected · " + fmtSize(total);
+      stagedBar.classList.add("show");
+      uploadActions.classList.add("show");
+    }
+
+    function stageFiles(files) {
+      stagedFiles = Array.from(files);
+      setStatus("");
+      resultEl.style.display = "none";
+      updateStagedUI();
+      slugInput.focus();
+    }
+
+    clearStagedBtn.onclick = () => {
+      stagedFiles = [];
+      updateStagedUI();
+      setStatus("");
+    };
+
+    async function uploadFile(file, postToFeed) {
       if (!activePass) return;
       const customSlug = slugInput.value.trim();
       const expiry = expirySelect.value;
-      const postToFeed = postFeedCheck.checked;
       if (postToFeed && !customSlug) {
         slugInput.classList.add("err-border");
         slugInput.focus();
-        setStatus("Add a slug / name to post this clip to the feed.", true);
+        setStatus("Add a slug / name to upload to the feed.", true);
         setTimeout(() => slugInput.classList.remove("err-border"), 1200);
-        return;
+        return false;
       }
       const feedTitle = customSlug;
 
@@ -1563,17 +1637,48 @@ export function renderHomeHtml(siteName: string, origin: string): string {
 
         progBar.style.width = "100%";
         slugInput.value = "";
-        postFeedCheck.checked = false;
-        slugInput.placeholder = "custom slug (optional)";
         showResult(uploadedUrl);
         loadRecent();
         if (postToFeed) loadFeed();
+        return true;
       } catch (err) {
         setStatus(err.message || "Upload failed", true);
+        return false;
       } finally {
         setTimeout(() => { progWrap.style.display = "none"; }, 600);
       }
     }
+
+    async function runStagedUpload(postToFeed) {
+      if (!stagedFiles.length) return;
+      if (postToFeed && !slugInput.value.trim()) {
+        slugInput.classList.add("err-border");
+        slugInput.focus();
+        setStatus("Add a slug / name to upload to the feed.", true);
+        setTimeout(() => slugInput.classList.remove("err-border"), 1200);
+        return;
+      }
+      uploadPrivateBtn.disabled = true;
+      uploadFeedBtn.disabled = true;
+      const toUpload = stagedFiles.slice();
+      let allOk = true;
+      for (const f of toUpload) {
+        const ok = await uploadFile(f, postToFeed);
+        if (!ok) {
+          allOk = false;
+          break;
+        }
+      }
+      if (allOk) {
+        stagedFiles = [];
+        updateStagedUI();
+      }
+      uploadPrivateBtn.disabled = false;
+      uploadFeedBtn.disabled = false;
+    }
+
+    uploadPrivateBtn.onclick = () => runStagedUpload(false);
+    uploadFeedBtn.onclick = () => runStagedUpload(true);
 
     async function uploadPaste(text, filename) {
       if (!activePass || !text.trim()) return;
@@ -1617,15 +1722,9 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       uploadPaste(pasteText.value, pasteFilename.value.trim());
     };
 
-    async function handleFiles(files) {
-      for (const f of Array.from(files)) {
-        await uploadFile(f);
-      }
-    }
-
     dropzone.onclick = () => fileInput.click();
     fileInput.onchange = (e) => {
-      if (e.target.files.length) handleFiles(e.target.files);
+      if (e.target.files.length) stageFiles(e.target.files);
       fileInput.value = "";
     };
     dropzone.ondragover = (e) => { e.preventDefault(); dropzone.classList.add("drag"); };
@@ -1633,7 +1732,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
     dropzone.ondrop = (e) => {
       e.preventDefault();
       dropzone.classList.remove("drag");
-      if (e.dataTransfer.files.length) handleFiles(e.dataTransfer.files);
+      if (e.dataTransfer.files.length) stageFiles(e.dataTransfer.files);
     };
 
     window.addEventListener("paste", (e) => {
@@ -1642,7 +1741,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       const isTyping = tag === "INPUT" || tag === "TEXTAREA";
       const files = e.clipboardData && e.clipboardData.files;
       if (files && files.length) {
-        handleFiles(files);
+        stageFiles(files);
         return;
       }
       if (!isTyping) {
