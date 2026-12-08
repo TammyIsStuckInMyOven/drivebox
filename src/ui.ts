@@ -1309,12 +1309,14 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       for (const k of keys) {
         const li = document.createElement("li");
         li.className = "file-item";
+        const seenText = k.lastSeen ? "seen " + fmtAgo(k.lastSeen) : "never";
         li.innerHTML =
           '<div class="file-meta">' +
             '<span class="file-name"></span>' +
             '<span class="exp-tag" style="font-family:ui-monospace,monospace;"></span>' +
           '</div>' +
           '<div class="file-actions">' +
+            '<span class="exp-tag">' + seenText + '</span>' +
             '<button type="button" class="text-btn copy-key">copy</button>' +
             '<button type="button" class="text-btn del-btn revoke-key">revoke</button>' +
           '</div>';

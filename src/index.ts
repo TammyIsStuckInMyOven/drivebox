@@ -708,6 +708,12 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
     if (!check.auth) return check.response!;
     const auth = check.auth;
 
+    if (auth.role === "friend" && auth.label) {
+      ctx.waitUntil(
+        env.LINKS.put(`seen:${auth.label}`, String(Date.now())).catch(() => {})
+      );
+    }
+
     const [rawFiles, quota, feedItems] = await Promise.all([
       listFolderFiles(env, 60),
       auth.role === "admin" ? getStorageQuota(env) : Promise.resolve(null),
@@ -801,7 +807,13 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
     if (!auth) return new Response("Unauthorized", { status: 401 });
     if (auth.role !== "admin") return new Response("Forbidden", { status: 403 });
     const keys = await getFriendKeys(env);
-    return json({ keys });
+    const enriched = await Promise.all(
+      keys.map(async (k) => {
+        const raw = await env.LINKS.get(`seen:${k.label}`);
+        return { ...k, lastSeen: raw ? Number(raw) : null };
+      })
+    );
+    return json({ keys: enriched });
   }
 
   if (pathname === "/api/keys" && request.method === "POST") {
@@ -842,6 +854,7 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
       return new Response("Key not found.", { status: 404 });
     }
     await saveFriendKeys(env, next);
+    await env.LINKS.delete(`seen:${label}`);
     return json({ deleted: true, label, keys: next });
   }
 
