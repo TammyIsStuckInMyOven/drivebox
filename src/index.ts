@@ -153,7 +153,7 @@ async function authenticate(req: Request, env: Env): Promise<AuthResult | null> 
 
   const adminPass = (env.UPLOAD_PASSPHRASE || "").trim();
   if (adminPass && provided === adminPass) {
-    return { role: "admin", label: "admin" };
+    return { role: "admin", label: "revident" };
   }
 
   const friends = await getFriendKeys(env);
@@ -654,7 +654,7 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
             };
             slug = parsed.slug;
             expiresAt = parsed.expiresAt;
-            uploadedBy = parsed.uploadedBy;
+            uploadedBy = parsed.uploadedBy === "admin" ? "revident" : parsed.uploadedBy;
           } catch {}
         }
         const key = slug || f.id;
@@ -858,11 +858,13 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
     const items = await getFeedItems(env);
     const enriched = items.map((item) => {
       const ext = extractExtension(item.name);
+      const sharedBy = item.sharedBy === "admin" ? "revident" : item.sharedBy;
       return {
         ...item,
+        sharedBy,
         url: `${url.origin}/f/${item.slug}${ext}`,
         rawUrl: `${url.origin}/raw/${item.slug}${ext}`,
-        canRemove: auth.role === "admin" || item.sharedBy === auth.label,
+        canRemove: auth.role === "admin" || sharedBy === auth.label,
       };
     });
     return json({ items: enriched });

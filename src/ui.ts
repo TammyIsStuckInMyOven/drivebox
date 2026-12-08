@@ -715,7 +715,12 @@ export function renderHomeHtml(siteName: string, origin: string): string {
           <h2>Recent Uploads</h2>
           <button type="button" class="text-btn" id="refreshBtn">refresh</button>
         </div>
-        <input type="text" class="search-input" id="searchInput" placeholder="Filter files..." />
+        <div class="row" style="margin-bottom:10px;">
+          <input type="text" class="search-input" id="searchInput" placeholder="Filter files..." style="margin-bottom:0;flex:1;" />
+          <select id="uploaderFilter" style="display:none;padding:6px 10px;font-size:12px;color:var(--muted);">
+            <option value="">all uploaders</option>
+          </select>
+        </div>
         <ul class="file-list" id="fileList"></ul>
       </section>
 
@@ -792,6 +797,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
     const resultLink = document.getElementById("resultLink");
     const copyBtn = document.getElementById("copyBtn");
     const searchInput = document.getElementById("searchInput");
+    const uploaderFilter = document.getElementById("uploaderFilter");
     const fileList = document.getElementById("fileList");
     const refreshBtn = document.getElementById("refreshBtn");
     const keysSec = document.getElementById("keysSec");
@@ -869,11 +875,36 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       return null;
     }
 
+    function populateUploaderFilter(files) {
+      if (activeRole !== "admin") {
+        uploaderFilter.style.display = "none";
+        return;
+      }
+      uploaderFilter.style.display = "inline-block";
+      const prev = uploaderFilter.value;
+      const names = Array.from(new Set(files.map((f) => f.uploadedBy).filter(Boolean))).sort();
+      uploaderFilter.innerHTML = '<option value="">all uploaders</option>';
+      for (const name of names) {
+        const opt = document.createElement("option");
+        opt.value = name;
+        opt.textContent = name;
+        uploaderFilter.appendChild(opt);
+      }
+      if (names.includes(prev)) uploaderFilter.value = prev;
+    }
+
     function renderFiles(files) {
       const q = (searchInput.value || "").trim().toLowerCase();
-      const filtered = q
-        ? files.filter((f) => (f.name || "").toLowerCase().includes(q) || (f.slug || "").toLowerCase().includes(q))
-        : files;
+      const who = activeRole === "admin" ? (uploaderFilter.value || "") : "";
+      const filtered = files.filter((f) => {
+        if (who && f.uploadedBy !== who) return false;
+        if (!q) return true;
+        return (
+          (f.name || "").toLowerCase().includes(q) ||
+          (f.slug || "").toLowerCase().includes(q) ||
+          (f.uploadedBy || "").toLowerCase().includes(q)
+        );
+      });
 
       fileList.innerHTML = "";
       if (!filtered.length) {
@@ -997,6 +1028,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
     }
 
     searchInput.oninput = () => renderFiles(allFiles);
+    uploaderFilter.onchange = () => renderFiles(allFiles);
 
     postFeedCheck.onchange = () => {
       slugInput.placeholder = postFeedCheck.checked
@@ -1337,6 +1369,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
         roleLabel.textContent = data.label || activeRole;
         updateQuota(data.quota);
         try { localStorage.setItem("db_pass", pass); } catch (e) {}
+        populateUploaderFilter(allFiles);
         renderFiles(allFiles);
         loadKeys();
         loadFeed();
@@ -1414,6 +1447,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
         const data = await res.json();
         allFiles = data.files || [];
         updateQuota(data.quota);
+        populateUploaderFilter(allFiles);
         renderFiles(allFiles);
       } catch (e) {}
     }
