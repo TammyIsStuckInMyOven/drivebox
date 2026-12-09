@@ -244,6 +244,14 @@ function sanitizeSlug(raw: string): string {
     .slice(0, 48);
 }
 
+function applySlugToFileName(origName: string, customSlug?: string): string {
+  const clean = customSlug ? sanitizeSlug(customSlug) : "";
+  if (!clean) return origName;
+  const ext = extractExtension(origName);
+  if (!ext) return clean;
+  return clean.toLowerCase().endsWith(ext.toLowerCase()) ? clean : `${clean}${ext}`;
+}
+
 function randomSlug(length = 6): string {
   const chars = "abcdefghjkmnpqrstuvwxyz23456789";
   const bytes = new Uint8Array(length);
@@ -487,9 +495,10 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
     const expiry = String(formData.get("expiry") || "").trim() || undefined;
     const postToFeed = String(formData.get("feed") || "") === "1";
     const feedTitle = String(formData.get("title") || "").trim().slice(0, 80);
+    const finalName = applySlugToFileName(file.name || "upload.bin", customSlug || feedTitle);
 
     const uploaded = await uploadFileDirectly(env, {
-      name: file.name || "upload.bin",
+      name: finalName,
       mimeType: file.type || "application/octet-stream",
       body: await file.arrayBuffer(),
       size: file.size,
@@ -603,8 +612,9 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
       }
     }
 
+    const sessionName = applySlugToFileName(body.name || "upload.bin", body.slug);
     const uploadUrl = await createResumableUploadSession(env, {
-      name: body.name || "upload.bin",
+      name: sessionName,
       mimeType: body.mimeType || "application/octet-stream",
       size: body.size,
       origin: request.headers.get("Origin") || url.origin,
@@ -632,7 +642,7 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
       return new Response("Missing driveId", { status: 400 });
     }
 
-    const name = body.name || "upload.bin";
+    const name = applySlugToFileName(body.name || "upload.bin", body.slug || body.title);
     const { slug, expiresAt } = await registerShortLink(env, {
       driveId: body.driveId,
       name,
