@@ -2028,7 +2028,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
         let muxerOptions = null;
         let audioInitSent = false;
         let failed = false;
-        const pendingAudio = [];
+        let readyPromise = null;
 
         function fail(err) {
           if (failed) return;
@@ -2053,95 +2053,97 @@ export function renderHomeHtml(siteName: string, origin: string): string {
 
         mp4file.onError = (e) => fail(e);
 
-        mp4file.onReady = async (info) => {
-          try {
-            videoTrack = info.videoTracks[0];
-            audioTrack = info.audioTracks[0] || null;
-            if (!videoTrack) throw new Error("No video track found");
-            totalSamples = videoTrack.nb_samples || 1;
+        mp4file.onReady = (info) => {
+          readyPromise = (async () => {
+            try {
+              videoTrack = info.videoTracks[0];
+              audioTrack = info.audioTracks[0] || null;
+              if (!videoTrack) throw new Error("No video track found");
+              totalSamples = videoTrack.nb_samples || 1;
 
-            const srcW = videoTrack.video.width;
-            const srcH = videoTrack.video.height;
-            const scale = srcW > 1920 ? 1920 / srcW : 1;
-            const outW = Math.max(2, Math.round((srcW * scale) / 2) * 2);
-            const outH = Math.max(2, Math.round((srcH * scale) / 2) * 2);
+              const srcW = videoTrack.video.width;
+              const srcH = videoTrack.video.height;
+              const scale = srcW > 1920 ? 1920 / srcW : 1;
+              const outW = Math.max(2, Math.round((srcW * scale) / 2) * 2);
+              const outH = Math.max(2, Math.round((srcH * scale) / 2) * 2);
 
-            const desc = getVideoDescription(videoTrack);
-            const decConfig = {
-              codec: videoTrack.codec,
-              codedWidth: srcW,
-              codedHeight: srcH,
-            };
-            if (desc) decConfig.description = desc;
-
-            const decSupport = await VideoDecoder.isConfigSupported(decConfig);
-            if (!decSupport.supported) throw new Error("Unsupported source codec: " + videoTrack.codec);
-
-            let encCodec = "avc1.4d002a";
-            let encConfig = {
-              codec: encCodec,
-              width: outW,
-              height: outH,
-              bitrate: 5_000_000,
-              framerate: 30,
-              hardwareAcceleration: "prefer-hardware",
-            };
-            let encSupport = await VideoEncoder.isConfigSupported(encConfig);
-            if (!encSupport.supported) {
-              encCodec = "avc1.42002a";
-              encConfig = { ...encConfig, codec: encCodec, hardwareAcceleration: "no-preference" };
-              encSupport = await VideoEncoder.isConfigSupported(encConfig);
-              if (!encSupport.supported) throw new Error("H.264 VideoEncoder not supported");
-            }
-
-            muxerOptions = {
-              target: new Mp4Muxer.ArrayBufferTarget(),
-              video: { codec: "avc", width: outW, height: outH },
-              fastStart: "in-memory",
-            };
-            if (audioTrack && (audioTrack.codec || "").startsWith("mp4a")) {
-              muxerOptions.audio = {
-                codec: "aac",
-                numberOfChannels: audioTrack.audio.channel_count || 2,
-                sampleRate: audioTrack.audio.sample_rate || 48000,
+              const desc = getVideoDescription(videoTrack);
+              const decConfig = {
+                codec: videoTrack.codec,
+                codedWidth: srcW,
+                codedHeight: srcH,
               };
-            } else {
-              audioTrack = null;
+              if (desc) decConfig.description = desc;
+
+              const decSupport = await VideoDecoder.isConfigSupported(decConfig);
+              if (!decSupport.supported) throw new Error("Unsupported source codec: " + videoTrack.codec);
+
+              let encCodec = "avc1.4d002a";
+              let encConfig = {
+                codec: encCodec,
+                width: outW,
+                height: outH,
+                bitrate: 5_000_000,
+                framerate: 30,
+                hardwareAcceleration: "prefer-hardware",
+              };
+              let encSupport = await VideoEncoder.isConfigSupported(encConfig);
+              if (!encSupport.supported) {
+                encCodec = "avc1.42002a";
+                encConfig = { ...encConfig, codec: encCodec, hardwareAcceleration: "no-preference" };
+                encSupport = await VideoEncoder.isConfigSupported(encConfig);
+                if (!encSupport.supported) throw new Error("H.264 VideoEncoder not supported");
+              }
+
+              muxerOptions = {
+                target: new Mp4Muxer.ArrayBufferTarget(),
+                video: { codec: "avc", width: outW, height: outH },
+                fastStart: "in-memory",
+              };
+              if (audioTrack && (audioTrack.codec || "").startsWith("mp4a")) {
+                muxerOptions.audio = {
+                  codec: "aac",
+                  numberOfChannels: audioTrack.audio.channel_count || 2,
+                  sampleRate: audioTrack.audio.sample_rate || 48000,
+                };
+              } else {
+                audioTrack = null;
+              }
+              muxer = new Mp4Muxer.Muxer(muxerOptions);
+
+              encoder = new VideoEncoder({
+                output: (chunk, meta) => {
+                  if (!failed) muxer.addVideoChunk(chunk, meta);
+                },
+                error: (err) => fail(err),
+              });
+              encoder.configure(encConfig);
+
+              decoder = new VideoDecoder({
+                output: (frame) => {
+                  if (failed) { frame.close(); return; }
+                  const ts = frame.timestamp;
+                  if (ts - lastEncodedTs >= 30_000) {
+                    lastEncodedTs = ts;
+                    const keyFrame = encodedCount % 60 === 0;
+                    encodedCount++;
+                    encoder.encode(frame, { keyFrame });
+                  }
+                  frame.close();
+                },
+                error: (err) => fail(err),
+              });
+              decoder.configure(decConfig);
+
+              mp4file.setExtractionOptions(videoTrack.id, null, { nbSamples: 60 });
+              if (audioTrack) {
+                mp4file.setExtractionOptions(audioTrack.id, null, { nbSamples: 200 });
+              }
+              mp4file.start();
+            } catch (err) {
+              fail(err);
             }
-            muxer = new Mp4Muxer.Muxer(muxerOptions);
-
-            encoder = new VideoEncoder({
-              output: (chunk, meta) => {
-                if (!failed) muxer.addVideoChunk(chunk, meta);
-              },
-              error: (err) => fail(err),
-            });
-            encoder.configure(encConfig);
-
-            decoder = new VideoDecoder({
-              output: (frame) => {
-                if (failed) { frame.close(); return; }
-                const ts = frame.timestamp;
-                if (ts - lastEncodedTs >= 30_000) {
-                  lastEncodedTs = ts;
-                  const keyFrame = encodedCount % 60 === 0;
-                  encodedCount++;
-                  encoder.encode(frame, { keyFrame });
-                }
-                frame.close();
-              },
-              error: (err) => fail(err),
-            });
-            decoder.configure(decConfig);
-
-            mp4file.setExtractionOptions(videoTrack.id, null, { nbSamples: 60 });
-            if (audioTrack) {
-              mp4file.setExtractionOptions(audioTrack.id, null, { nbSamples: 200 });
-            }
-            mp4file.start();
-          } catch (err) {
-            fail(err);
-          }
+          })();
         };
 
         mp4file.onSamples = (id, user, samples) => {
@@ -2185,6 +2187,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
             let offset = 0;
             while (offset < file.size) {
               if (failed) return;
+              if (readyPromise) await readyPromise;
               while (
                 !failed &&
                 ((decoder && decoder.decodeQueueSize > 24) ||
@@ -2198,9 +2201,13 @@ export function renderHomeHtml(siteName: string, origin: string): string {
               mp4file.appendBuffer(buf);
               offset += buf.byteLength;
             }
+            if (readyPromise) await readyPromise;
             mp4file.flush();
             if (!decoder || !encoder || !muxer) {
               throw new Error("Could not parse MP4 tracks");
+            }
+            if (decodedCount === 0) {
+              throw new Error("No video samples extracted (moov at EOF)");
             }
             if (onProgress) onProgress(98);
             await decoder.flush();
@@ -2266,7 +2273,13 @@ export function renderHomeHtml(siteName: string, origin: string): string {
           onProg = ({ progress }) => {
             const pct = Math.max(0, Math.min(100, Math.round((progress || 0) * 100)));
             progBar.style.width = pct + "%";
-            setStatus("(=^･ω･^=) CPU compressing to 1080p 30fps (" + pct + "%)...");
+            setStatus(
+              "(=^･ω･^=) CPU compressing to 1080p 30fps (" +
+                pct +
+                "%)" +
+                (gpuSkipReason ? " [" + gpuSkipReason + "]" : "") +
+                "..."
+            );
           };
           ff.on("progress", onProg);
 
