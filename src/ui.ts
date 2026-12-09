@@ -1568,15 +1568,13 @@ export function renderHomeHtml(siteName: string, origin: string): string {
         populateUploaderFilter(allFiles);
         renderFiles(allFiles);
         loadKeys();
-        loadFeed();
 
         if (silent) {
           gateWrap.classList.add("hidden");
           workspace.classList.add("open");
           unlockedPill.classList.add("show");
-          feedSidebar.classList.add("visible");
-          feedSidebar.classList.remove("collapsed");
-          showFeedBtn.style.display = "none";
+          feedSidebar.classList.add("visible", "collapsed");
+          showFeedBtn.style.display = "inline-block";
         } else {
           unlockBtn.textContent = "✓";
           gateMsg.textContent = "Access granted.";
@@ -1588,9 +1586,8 @@ export function renderHomeHtml(siteName: string, origin: string): string {
               gateWrap.classList.remove("unlocking");
               workspace.classList.add("open");
               unlockedPill.classList.add("show");
-              feedSidebar.classList.add("visible");
-              feedSidebar.classList.remove("collapsed");
-              showFeedBtn.style.display = "none";
+              feedSidebar.classList.add("visible", "collapsed");
+              showFeedBtn.style.display = "inline-block";
               unlockBtn.disabled = false;
               unlockBtn.textContent = "Unlock";
             }, 240);
