@@ -657,6 +657,20 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       font-size: 12px;
     }
     .file-list { list-style: none; }
+    @media (hover: hover) {
+      .file-list > li,
+      .feed-list > .feed-card {
+        transition: opacity 180ms ease;
+      }
+      .file-list:hover > li,
+      .feed-list:hover > .feed-card {
+        opacity: 0.38;
+      }
+      .file-list > li:hover,
+      .feed-list > .feed-card:hover {
+        opacity: 1;
+      }
+    }
     .file-row-wrap {
       border-radius: 6px;
     }
