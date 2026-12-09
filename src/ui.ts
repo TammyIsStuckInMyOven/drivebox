@@ -172,6 +172,16 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       background: var(--ok);
     }
     h1 { font-size: 18px; font-weight: 500; letter-spacing: -0.01em; }
+    .neko-ears {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 10px;
+      line-height: 1;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      margin-bottom: 1px;
+      user-select: none;
+      opacity: 0.75;
+    }
     .sub { font-size: 13px; color: var(--muted); margin-top: 2px; }
     .text-btn {
       background: none;
@@ -772,6 +782,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
   <main>
     <header>
       <div>
+        <div class="neko-ears" aria-hidden="true">^&nbsp;&nbsp;^</div>
         <h1>${safeName}</h1>
         <p class="sub" id="quotaSub">Private file host backed by Google Drive</p>
       </div>
