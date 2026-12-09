@@ -2039,11 +2039,12 @@ export function renderHomeHtml(siteName: string, origin: string): string {
         }
 
         function getVideoDescription(track) {
+          const DS = MP4Box.DataStream || window.DataStream;
           const trak = mp4file.getTrackById(track.id);
           for (const entry of trak.mdia.minf.stbl.stsd.entries) {
             const box = entry.avcC || entry.hvcC || entry.vpcC || entry.av1C;
             if (box) {
-              const stream = new MP4Box.DataStream(undefined, 0, MP4Box.DataStream.BIG_ENDIAN);
+              const stream = new DS(undefined, 0, DS.BIG_ENDIAN);
               box.write(stream);
               return new Uint8Array(stream.buffer, 8, stream.position - 8);
             }
