@@ -173,14 +173,20 @@ export function renderHomeHtml(siteName: string, origin: string): string {
     }
     h1 { font-size: 18px; font-weight: 500; letter-spacing: -0.01em; }
     .neko-ears {
+      display: inline-block;
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 10px;
+      font-size: 11px;
       line-height: 1;
-      letter-spacing: 0.08em;
       color: var(--muted);
-      margin-bottom: 1px;
+      margin-bottom: 3px;
       user-select: none;
-      opacity: 0.75;
+      cursor: pointer;
+      opacity: 0.8;
+      transition: color 0.15s ease, opacity 0.15s ease, transform 0.15s ease;
+    }
+    .neko-ears:hover {
+      color: var(--fg);
+      opacity: 1;
     }
     .sub { font-size: 13px; color: var(--muted); margin-top: 2px; }
     .text-btn {
@@ -782,7 +788,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
   <main>
     <header>
       <div>
-        <div class="neko-ears" aria-hidden="true">^&nbsp;&nbsp;^</div>
+        <span class="neko-ears" id="nekoLogo" title="(=^･ω･^=)">(=^･ω･^=)</span>
         <h1>${safeName}</h1>
         <p class="sub" id="quotaSub">Private file host backed by Google Drive</p>
       </div>
@@ -1051,9 +1057,48 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       updateThemeLabel();
     };
 
+    const nekoEl = document.getElementById("nekoLogo");
+    const NEKO_CLICKS = ["(=^-ω-^=)", "(=^◡^=)", "(^･o･^)ﾉ”", "(=^･ｪ･^=)"];
+    let nekoIdx = 0;
+    let nekoResetTimer = null;
+    function setNeko(face, holdMs) {
+      if (!nekoEl) return;
+      nekoEl.textContent = face;
+      clearTimeout(nekoResetTimer);
+      if (holdMs) {
+        nekoResetTimer = setTimeout(() => {
+          if (nekoEl && !document.hidden) nekoEl.textContent = "(=^･ω･^=)";
+        }, holdMs);
+      }
+    }
+    if (nekoEl) {
+      nekoEl.addEventListener("mouseenter", () => {
+        if (nekoEl.textContent === "(=^･ω･^=)") nekoEl.textContent = "(=^･ｪ･^=)";
+      });
+      nekoEl.addEventListener("mouseleave", () => {
+        if (nekoEl.textContent === "(=^･ｪ･^=)") nekoEl.textContent = "(=^･ω･^=)";
+      });
+      nekoEl.addEventListener("click", () => {
+        setNeko(NEKO_CLICKS[nekoIdx % NEKO_CLICKS.length], 2200);
+        nekoIdx++;
+      });
+      document.addEventListener("visibilitychange", () => {
+        setNeko(document.hidden ? "(=-ω-=) zzz" : "(=^･ω･^=)");
+      });
+    }
+
     function setStatus(msg, isErr) {
       statusEl.textContent = msg;
       statusEl.className = isErr ? "status err" : "status";
+      if (isErr) {
+        setNeko("(=；ェ；=)", 4000);
+      } else if (msg && /\.\.\.$|compressing|uploading|loading|starting|converting|trimming/i.test(msg)) {
+        setNeko("(=^･o･^=)ﾉ");
+      } else if (msg && /uploaded|compressed|done|copied|trimmed|ready/i.test(msg)) {
+        setNeko("(=^◡^=)", 3000);
+      } else if (!msg) {
+        setNeko("(=^･ω･^=)");
+      }
     }
 
     function fmtSize(bytes) {
