@@ -1989,6 +1989,236 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       }
     };
 
+    async function loadScriptOnce(src, globalName) {
+      if (window[globalName]) return window[globalName];
+      await new Promise((resolve, reject) => {
+        const s = document.createElement("script");
+        s.src = src;
+        s.onload = resolve;
+        s.onerror = () => reject(new Error("Failed to load " + src));
+        document.head.appendChild(s);
+      });
+      return window[globalName];
+    }
+
+    async function gpuCompressMp4(file, onProgress) {
+      if (typeof VideoDecoder === "undefined" || typeof VideoEncoder === "undefined") {
+        throw new Error("WebCodecs unavailable");
+      }
+      const MP4Box = await loadScriptOnce(
+        "https://cdn.jsdelivr.net/npm/mp4box@0.5.3/dist/mp4box.all.min.js",
+        "MP4Box"
+      );
+      const Mp4Muxer = await loadScriptOnce(
+        "https://cdn.jsdelivr.net/npm/mp4-muxer@5.1.3/build/mp4-muxer.min.js",
+        "Mp4Muxer"
+      );
+
+      return await new Promise((resolve, reject) => {
+        const mp4file = MP4Box.createFile();
+        let videoTrack = null;
+        let audioTrack = null;
+        let totalSamples = 0;
+        let decodedCount = 0;
+        let encodedCount = 0;
+        let lastEncodedTs = -1e9;
+        let decoder = null;
+        let encoder = null;
+        let muxer = null;
+        let muxerOptions = null;
+        let audioInitSent = false;
+        let failed = false;
+        const pendingAudio = [];
+
+        function fail(err) {
+          if (failed) return;
+          failed = true;
+          try { if (decoder && decoder.state !== "closed") decoder.close(); } catch {}
+          try { if (encoder && encoder.state !== "closed") encoder.close(); } catch {}
+          reject(err instanceof Error ? err : new Error(String(err)));
+        }
+
+        function getVideoDescription(track) {
+          const trak = mp4file.getTrackById(track.id);
+          for (const entry of trak.mdia.minf.stbl.stsd.entries) {
+            const box = entry.avcC || entry.hvcC || entry.vpcC || entry.av1C;
+            if (box) {
+              const stream = new MP4Box.DataStream(undefined, 0, MP4Box.DataStream.BIG_ENDIAN);
+              box.write(stream);
+              return new Uint8Array(stream.buffer, 8);
+            }
+          }
+          return undefined;
+        }
+
+        mp4file.onError = (e) => fail(e);
+
+        mp4file.onReady = async (info) => {
+          try {
+            videoTrack = info.videoTracks[0];
+            audioTrack = info.audioTracks[0] || null;
+            if (!videoTrack) throw new Error("No video track found");
+            totalSamples = videoTrack.nb_samples || 1;
+
+            const srcW = videoTrack.video.width;
+            const srcH = videoTrack.video.height;
+            const scale = srcW > 1920 ? 1920 / srcW : 1;
+            const outW = Math.max(2, Math.round((srcW * scale) / 2) * 2);
+            const outH = Math.max(2, Math.round((srcH * scale) / 2) * 2);
+
+            const desc = getVideoDescription(videoTrack);
+            const decConfig = {
+              codec: videoTrack.codec,
+              codedWidth: srcW,
+              codedHeight: srcH,
+            };
+            if (desc) decConfig.description = desc;
+
+            const decSupport = await VideoDecoder.isConfigSupported(decConfig);
+            if (!decSupport.supported) throw new Error("Unsupported source codec: " + videoTrack.codec);
+
+            let encCodec = "avc1.4d002a";
+            let encConfig = {
+              codec: encCodec,
+              width: outW,
+              height: outH,
+              bitrate: 5_000_000,
+              framerate: 30,
+              hardwareAcceleration: "prefer-hardware",
+            };
+            let encSupport = await VideoEncoder.isConfigSupported(encConfig);
+            if (!encSupport.supported) {
+              encCodec = "avc1.42002a";
+              encConfig = { ...encConfig, codec: encCodec, hardwareAcceleration: "no-preference" };
+              encSupport = await VideoEncoder.isConfigSupported(encConfig);
+              if (!encSupport.supported) throw new Error("H.264 VideoEncoder not supported");
+            }
+
+            muxerOptions = {
+              target: new Mp4Muxer.ArrayBufferTarget(),
+              video: { codec: "avc", width: outW, height: outH },
+              fastStart: "in-memory",
+            };
+            if (audioTrack && (audioTrack.codec || "").startsWith("mp4a")) {
+              muxerOptions.audio = {
+                codec: "aac",
+                numberOfChannels: audioTrack.audio.channel_count || 2,
+                sampleRate: audioTrack.audio.sample_rate || 48000,
+              };
+            } else {
+              audioTrack = null;
+            }
+            muxer = new Mp4Muxer.Muxer(muxerOptions);
+
+            encoder = new VideoEncoder({
+              output: (chunk, meta) => {
+                if (!failed) muxer.addVideoChunk(chunk, meta);
+              },
+              error: (err) => fail(err),
+            });
+            encoder.configure(encConfig);
+
+            decoder = new VideoDecoder({
+              output: (frame) => {
+                if (failed) { frame.close(); return; }
+                const ts = frame.timestamp;
+                if (ts - lastEncodedTs >= 30_000) {
+                  lastEncodedTs = ts;
+                  const keyFrame = encodedCount % 60 === 0;
+                  encodedCount++;
+                  encoder.encode(frame, { keyFrame });
+                }
+                frame.close();
+              },
+              error: (err) => fail(err),
+            });
+            decoder.configure(decConfig);
+
+            mp4file.setExtractionOptions(videoTrack.id, null, { nbSamples: 60 });
+            if (audioTrack) {
+              mp4file.setExtractionOptions(audioTrack.id, null, { nbSamples: 200 });
+            }
+            mp4file.start();
+          } catch (err) {
+            fail(err);
+          }
+        };
+
+        mp4file.onSamples = (id, user, samples) => {
+          if (failed) return;
+          if (videoTrack && id === videoTrack.id) {
+            for (const s of samples) {
+              const chunk = new EncodedVideoChunk({
+                type: s.is_sync ? "key" : "delta",
+                timestamp: Math.round((s.cts * 1_000_000) / s.timescale),
+                duration: Math.round((s.duration * 1_000_000) / s.timescale),
+                data: s.data,
+              });
+              decoder.decode(chunk);
+              decodedCount++;
+            }
+            if (onProgress) {
+              onProgress(Math.min(96, Math.round((decodedCount / totalSamples) * 96)));
+            }
+          } else if (audioTrack && id === audioTrack.id) {
+            for (const s of samples) {
+              const ts = Math.round((s.cts * 1_000_000) / s.timescale);
+              const dur = Math.round((s.duration * 1_000_000) / s.timescale);
+              const meta = !audioInitSent
+                ? {
+                    decoderConfig: {
+                      codec: audioTrack.codec,
+                      numberOfChannels: audioTrack.audio.channel_count || 2,
+                      sampleRate: audioTrack.audio.sample_rate || 48000,
+                    },
+                  }
+                : undefined;
+              audioInitSent = true;
+              muxer.addAudioChunkRaw(s.data, s.is_sync ? "key" : "delta", ts, dur, meta);
+            }
+          }
+        };
+
+        (async () => {
+          try {
+            const CHUNK = 4 * 1024 * 1024;
+            let offset = 0;
+            while (offset < file.size) {
+              if (failed) return;
+              while (
+                !failed &&
+                ((decoder && decoder.decodeQueueSize > 24) ||
+                  (encoder && encoder.encodeQueueSize > 12))
+              ) {
+                await new Promise((r) => setTimeout(r, 12));
+              }
+              const slice = file.slice(offset, offset + CHUNK);
+              const buf = await slice.arrayBuffer();
+              buf.fileStart = offset;
+              mp4file.appendBuffer(buf);
+              offset += buf.byteLength;
+            }
+            mp4file.flush();
+            if (!decoder || !encoder || !muxer) {
+              throw new Error("Could not parse MP4 tracks");
+            }
+            if (onProgress) onProgress(98);
+            await decoder.flush();
+            await encoder.flush();
+            decoder.close();
+            encoder.close();
+            muxer.finalize();
+            if (onProgress) onProgress(100);
+            const outBuf = muxerOptions.target.buffer;
+            const baseName = file.name.replace(/\.[^.]+$/, "");
+            resolve(new File([outBuf], baseName + "-1080p30.mp4", { type: "video/mp4" }));
+          } catch (err) {
+            fail(err);
+          }
+        })();
+      });
+    }
+
     keepQualityBtn.onclick = () => {
       qualityChosen = true;
       updateStagedUI();
@@ -2001,57 +2231,76 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       keepQualityBtn.disabled = true;
       compressChoiceBtn.disabled = true;
       trimToggleBtn.disabled = true;
-      setStatus("(=^･ω･^=) loading fast 1080p30 compressor...");
+      setStatus("(=^･ω･^=) starting GPU 1080p30 compressor...");
       progWrap.style.display = "block";
       progBar.style.width = "0%";
 
       let onProg = null;
       try {
-        const ff = await loadFFmpeg();
-        onProg = ({ progress }) => {
-          const pct = Math.max(0, Math.min(100, Math.round((progress || 0) * 100)));
-          progBar.style.width = pct + "%";
-          setStatus("(=^･ω･^=) compressing to 1080p 30fps (" + pct + "%)...");
-        };
-        ff.on("progress", onProg);
-
         const ext = (file.name.match(/\.[a-z0-9]+$/i) || [".mp4"])[0].toLowerCase();
-        const inName = "comp_in" + ext;
-        const outName = "comp_out.mp4";
-        await ff.writeFile(inName, new Uint8Array(await file.arrayBuffer()));
-
-        const copyAudio = /\.(mp4|mov|m4v)$/i.test(ext);
-        const args = [
-          "-i", inName,
-          "-c:v", "libx264",
-          "-preset", "ultrafast",
-          "-tune", "zerolatency",
-          "-crf", "23",
-          "-vf", "fps=30,scale='min(1920,iw)':-2",
-          "-pix_fmt", "yuv420p",
-        ];
-        if (copyAudio) {
-          args.push("-c:a", "copy");
-        } else {
-          args.push("-c:a", "aac", "-b:a", "160k");
-        }
-        args.push("-movflags", "+faststart", outName);
-
-        let code = await ff.exec(args);
-        if (code !== 0 && copyAudio) {
-          await ff.deleteFile(outName).catch(() => {});
-          const fallbackArgs = args.slice(0, args.indexOf("-c:a")).concat(["-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", outName]);
-          code = await ff.exec(fallbackArgs);
-        }
-        if (code !== 0) throw new Error("FFmpeg exited with code " + code);
-
-        const outData = await ff.readFile(outName);
-        await ff.deleteFile(inName).catch(() => {});
-        await ff.deleteFile(outName).catch(() => {});
-
-        const baseName = file.name.replace(/\.[^.]+$/, "");
-        const compFile = new File([outData.buffer], baseName + "-1080p30.mp4", { type: "video/mp4" });
         const origSize = file.size;
+        let compFile = null;
+
+        // Fast GPU hardware path for MP4/MOV
+        if (/\.(mp4|mov|m4v)$/i.test(ext) && typeof VideoEncoder !== "undefined") {
+          try {
+            compFile = await gpuCompressMp4(file, (pct) => {
+              progBar.style.width = pct + "%";
+              setStatus("(=^･ω･^=) GPU compressing to 1080p 30fps (" + pct + "%)...");
+            });
+          } catch (gpuErr) {
+            compFile = null;
+          }
+        }
+
+        // Universal FFmpeg fallback for .mkv/.wmv/unsupported codecs
+        if (!compFile) {
+          setStatus("(=^･ω･^=) loading fallback compressor...");
+          const ff = await loadFFmpeg();
+          onProg = ({ progress }) => {
+            const pct = Math.max(0, Math.min(100, Math.round((progress || 0) * 100)));
+            progBar.style.width = pct + "%";
+            setStatus("(=^･ω･^=) compressing to 1080p 30fps (" + pct + "%)...");
+          };
+          ff.on("progress", onProg);
+
+          const inName = "comp_in" + ext;
+          const outName = "comp_out.mp4";
+          await ff.writeFile(inName, new Uint8Array(await file.arrayBuffer()));
+
+          const copyAudio = /\.(mp4|mov|m4v)$/i.test(ext);
+          const args = [
+            "-i", inName,
+            "-c:v", "libx264",
+            "-preset", "ultrafast",
+            "-tune", "zerolatency",
+            "-crf", "23",
+            "-vf", "fps=30,scale='min(1920,iw)':-2",
+            "-pix_fmt", "yuv420p",
+          ];
+          if (copyAudio) {
+            args.push("-c:a", "copy");
+          } else {
+            args.push("-c:a", "aac", "-b:a", "160k");
+          }
+          args.push("-movflags", "+faststart", outName);
+
+          let code = await ff.exec(args);
+          if (code !== 0 && copyAudio) {
+            await ff.deleteFile(outName).catch(() => {});
+            const fallbackArgs = args.slice(0, args.indexOf("-c:a")).concat(["-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", outName]);
+            code = await ff.exec(fallbackArgs);
+          }
+          if (code !== 0) throw new Error("FFmpeg exited with code " + code);
+
+          const outData = await ff.readFile(outName);
+          await ff.deleteFile(inName).catch(() => {});
+          await ff.deleteFile(outName).catch(() => {});
+
+          const baseName = file.name.replace(/\.[^.]+$/, "");
+          compFile = new File([outData.buffer], baseName + "-1080p30.mp4", { type: "video/mp4" });
+        }
+
         stagedFiles = [compFile];
         qualityChosen = true;
         closeTrimmer();
