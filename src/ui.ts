@@ -2045,7 +2045,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
             if (box) {
               const stream = new MP4Box.DataStream(undefined, 0, MP4Box.DataStream.BIG_ENDIAN);
               box.write(stream);
-              return new Uint8Array(stream.buffer, 8);
+              return new Uint8Array(stream.buffer, 8, stream.position - 8);
             }
           }
           return undefined;
@@ -2242,6 +2242,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
         let compFile = null;
 
         // Fast GPU hardware path for MP4/MOV
+        let gpuSkipReason = "";
         if (/\.(mp4|mov|m4v)$/i.test(ext) && typeof VideoEncoder !== "undefined") {
           try {
             compFile = await gpuCompressMp4(file, (pct) => {
@@ -2249,18 +2250,23 @@ export function renderHomeHtml(siteName: string, origin: string): string {
               setStatus("(=^･ω･^=) GPU compressing to 1080p 30fps (" + pct + "%)...");
             });
           } catch (gpuErr) {
+            gpuSkipReason = gpuErr && gpuErr.message ? gpuErr.message : String(gpuErr);
             compFile = null;
           }
         }
 
         // Universal FFmpeg fallback for .mkv/.wmv/unsupported codecs
         if (!compFile) {
-          setStatus("(=^･ω･^=) loading fallback compressor...");
+          setStatus(
+            gpuSkipReason
+              ? "(=^･ω･^=) GPU skipped (" + gpuSkipReason + "), using CPU..."
+              : "(=^･ω･^=) loading fallback compressor..."
+          );
           const ff = await loadFFmpeg();
           onProg = ({ progress }) => {
             const pct = Math.max(0, Math.min(100, Math.round((progress || 0) * 100)));
             progBar.style.width = pct + "%";
-            setStatus("(=^･ω･^=) compressing to 1080p 30fps (" + pct + "%)...");
+            setStatus("(=^･ω･^=) CPU compressing to 1080p 30fps (" + pct + "%)...");
           };
           ff.on("progress", onProg);
 
