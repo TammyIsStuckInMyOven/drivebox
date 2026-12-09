@@ -834,6 +834,17 @@ export function renderHomeHtml(siteName: string, origin: string): string {
         </div>
       </div>
 
+      <div class="staged-bar" id="qualityGate" style="display:none;flex-direction:column;align-items:stretch;gap:10px;padding:12px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <span style="font-size:13px;color:var(--fg);">(=^･ω･^=) choose quality before uploading</span>
+          <span style="font-size:11px;color:var(--muted);">1080p &middot; 30fps</span>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn-ghost" id="keepQualityBtn" style="flex:1;min-width:120px;">Keep Quality</button>
+          <button type="button" class="btn" id="compressChoiceBtn" style="flex:1;min-width:180px;padding:8px 14px;">Compress (faster, less storage)</button>
+        </div>
+      </div>
+
       <div class="trimmer" id="trimmerBox">
         <video id="trimVideo" controls playsinline></video>
         <div class="trim-controls">
@@ -955,6 +966,9 @@ export function renderHomeHtml(siteName: string, origin: string): string {
     const fileInput = document.getElementById("fileInput");
     const stagedBar = document.getElementById("stagedBar");
     const stagedName = document.getElementById("stagedName");
+    const qualityGate = document.getElementById("qualityGate");
+    const keepQualityBtn = document.getElementById("keepQualityBtn");
+    const compressChoiceBtn = document.getElementById("compressChoiceBtn");
     const shrinkBtn = document.getElementById("shrinkBtn");
     const remuxBtn = document.getElementById("remuxBtn");
     const trimToggleBtn = document.getElementById("trimToggleBtn");
@@ -1012,6 +1026,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
     let activeRole = "friend";
     let allFiles = [];
     let stagedFiles = [];
+    let qualityChosen = false;
     let trimObjectUrl = null;
     let ffmpegInstance = null;
 
@@ -1738,10 +1753,18 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       trimToggleBtn.textContent = "close trimmer";
     };
 
+    function halfCpuThreads() {
+      const cores = navigator.hardwareConcurrency || 4;
+      return String(Math.max(2, Math.min(4, Math.floor(cores / 2))));
+    }
+
     async function loadFFmpeg() {
       if (ffmpegInstance) return ffmpegInstance;
       const base = "https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/umd";
-      const coreBase = "https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/esm";
+      const useMt = typeof SharedArrayBuffer !== "undefined";
+      const coreBase = useMt
+        ? "https://cdn.jsdelivr.net/npm/@ffmpeg/core-mt@0.12.6/dist/esm"
+        : "https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/esm";
       if (!window.FFmpegWASM) {
         await new Promise((resolve, reject) => {
           const s = document.createElement("script");
@@ -1759,11 +1782,15 @@ export function renderHomeHtml(siteName: string, origin: string): string {
         const buf = await res.arrayBuffer();
         return URL.createObjectURL(new Blob([buf], { type: mime }));
       }
-      await ff.load({
+      const loadOpts = {
         classWorkerURL: await toBlobURL(base + "/814.ffmpeg.js", "text/javascript"),
         coreURL: await toBlobURL(coreBase + "/ffmpeg-core.js", "text/javascript"),
         wasmURL: await toBlobURL(coreBase + "/ffmpeg-core.wasm", "application/wasm"),
-      });
+      };
+      if (useMt) {
+        loadOpts.workerURL = await toBlobURL(coreBase + "/ffmpeg-core.worker.js", "text/javascript");
+      }
+      await ff.load(loadOpts);
       ffmpegInstance = ff;
       return ff;
     }
@@ -1871,13 +1898,15 @@ export function renderHomeHtml(siteName: string, origin: string): string {
         const outName = "shrink_out.mp4";
         await ff.writeFile(inName, new Uint8Array(await file.arrayBuffer()));
         const code = await ff.exec([
+          "-threads", halfCpuThreads(),
           "-i", inName,
           "-c:v", "libx264",
           "-preset", "ultrafast",
+          "-tune", "zerolatency",
           "-b:v", videoKbps + "k",
           "-maxrate", Math.round(videoKbps * 1.2) + "k",
           "-bufsize", Math.round(videoKbps * 2) + "k",
-          "-vf", "scale='min(1280,iw)':-2",
+          "-vf", "fps=30,scale='min(1280,iw)':-2",
           "-pix_fmt", "yuv420p",
           "-c:a", "aac",
           "-b:a", audioKbps + "k",
@@ -1973,9 +2002,94 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       }
     };
 
+    keepQualityBtn.onclick = () => {
+      qualityChosen = true;
+      updateStagedUI();
+      slugInput.focus();
+    };
+
+    compressChoiceBtn.onclick = async () => {
+      if (stagedFiles.length !== 1 || !isVideoFile(stagedFiles[0])) return;
+      const file = stagedFiles[0];
+      keepQualityBtn.disabled = true;
+      compressChoiceBtn.disabled = true;
+      trimToggleBtn.disabled = true;
+      setStatus("(=^･ω･^=) loading fast 1080p30 compressor...");
+      progWrap.style.display = "block";
+      progBar.style.width = "0%";
+
+      let onProg = null;
+      try {
+        const ff = await loadFFmpeg();
+        onProg = ({ progress }) => {
+          const pct = Math.max(0, Math.min(100, Math.round((progress || 0) * 100)));
+          progBar.style.width = pct + "%";
+          setStatus("(=^･ω･^=) compressing to 1080p 30fps (" + pct + "%)...");
+        };
+        ff.on("progress", onProg);
+
+        const ext = (file.name.match(/\.[a-z0-9]+$/i) || [".mp4"])[0].toLowerCase();
+        const inName = "comp_in" + ext;
+        const outName = "comp_out.mp4";
+        await ff.writeFile(inName, new Uint8Array(await file.arrayBuffer()));
+
+        const copyAudio = /\.(mp4|mov|m4v)$/i.test(ext);
+        const args = [
+          "-threads", halfCpuThreads(),
+          "-i", inName,
+          "-c:v", "libx264",
+          "-preset", "ultrafast",
+          "-tune", "zerolatency",
+          "-crf", "23",
+          "-vf", "fps=30,scale='min(1920,iw)':-2",
+          "-pix_fmt", "yuv420p",
+        ];
+        if (copyAudio) {
+          args.push("-c:a", "copy");
+        } else {
+          args.push("-c:a", "aac", "-b:a", "160k");
+        }
+        args.push("-movflags", "+faststart", outName);
+
+        let code = await ff.exec(args);
+        if (code !== 0 && copyAudio) {
+          await ff.deleteFile(outName).catch(() => {});
+          const fallbackArgs = args.slice(0, args.indexOf("-c:a")).concat(["-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", outName]);
+          code = await ff.exec(fallbackArgs);
+        }
+        if (code !== 0) throw new Error("FFmpeg exited with code " + code);
+
+        const outData = await ff.readFile(outName);
+        await ff.deleteFile(inName).catch(() => {});
+        await ff.deleteFile(outName).catch(() => {});
+
+        const baseName = file.name.replace(/\.[^.]+$/, "");
+        const compFile = new File([outData.buffer], baseName + "-1080p30.mp4", { type: "video/mp4" });
+        const origSize = file.size;
+        stagedFiles = [compFile];
+        qualityChosen = true;
+        closeTrimmer();
+        updateStagedUI();
+        progBar.style.width = "100%";
+        setStatus("Compressed " + fmtSize(origSize) + " → " + fmtSize(compFile.size) + " (1080p 30fps) (=^･ω･^=)");
+        slugInput.focus();
+      } catch (err) {
+        setStatus("Compress failed: " + (err.message || err) + " — click Keep Quality or try again.", true);
+      } finally {
+        if (ffmpegInstance && onProg) {
+          try { ffmpegInstance.off("progress", onProg); } catch (e) {}
+        }
+        keepQualityBtn.disabled = false;
+        compressChoiceBtn.disabled = false;
+        trimToggleBtn.disabled = false;
+        setTimeout(() => { progWrap.style.display = "none"; }, 600);
+      }
+    };
+
     function updateStagedUI() {
       if (!stagedFiles.length) {
         stagedBar.classList.remove("show");
+        qualityGate.style.display = "none";
         uploadActions.classList.remove("show");
         shrinkBtn.style.display = "none";
         remuxBtn.style.display = "none";
@@ -1991,23 +2105,34 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       const singleVideo = stagedFiles.length === 1 && isVideoFile(stagedFiles[0]);
       const isMp4 = singleVideo && /\.mp4$/i.test(stagedFiles[0].name || "");
       trimToggleBtn.style.display = singleVideo ? "inline-block" : "none";
-      shrinkBtn.style.display = singleVideo && stagedFiles[0].size > 10 * 1024 * 1024 ? "inline-block" : "none";
-      remuxBtn.style.display = singleVideo && !isMp4 ? "inline-block" : "none";
+      shrinkBtn.style.display = singleVideo && qualityChosen && stagedFiles[0].size > 10 * 1024 * 1024 ? "inline-block" : "none";
+      remuxBtn.style.display = singleVideo && qualityChosen && !isMp4 ? "inline-block" : "none";
       stagedBar.classList.add("show");
-      uploadActions.classList.add("show");
+
+      if (singleVideo && !qualityChosen) {
+        qualityGate.style.display = "flex";
+        uploadActions.classList.remove("show");
+      } else {
+        qualityGate.style.display = "none";
+        uploadActions.classList.add("show");
+      }
     }
 
     function stageFiles(files) {
       closeTrimmer();
       stagedFiles = Array.from(files);
+      qualityChosen = false;
       setStatus("");
       resultEl.style.display = "none";
       updateStagedUI();
-      slugInput.focus();
+      if (!(stagedFiles.length === 1 && isVideoFile(stagedFiles[0]))) {
+        slugInput.focus();
+      }
     }
 
     clearStagedBtn.onclick = () => {
       stagedFiles = [];
+      qualityChosen = false;
       updateStagedUI();
       setStatus("");
     };
