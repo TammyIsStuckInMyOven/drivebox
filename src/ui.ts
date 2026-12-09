@@ -2099,6 +2099,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
               muxerOptions = {
                 target: new Mp4Muxer.ArrayBufferTarget(),
                 video: { codec: "avc", width: outW, height: outH },
+                firstTimestampBehavior: "offset",
                 fastStart: "in-memory",
               };
               if (audioTrack && (audioTrack.codec || "").startsWith("mp4a")) {
@@ -2111,6 +2112,12 @@ export function renderHomeHtml(siteName: string, origin: string): string {
                 audioTrack = null;
               }
               muxer = new Mp4Muxer.Muxer(muxerOptions);
+
+              const scaleCanvas = typeof OffscreenCanvas !== "undefined"
+                ? new OffscreenCanvas(outW, outH)
+                : Object.assign(document.createElement("canvas"), { width: outW, height: outH });
+              const scaleCtx = scaleCanvas.getContext("2d", { alpha: false });
+              if (!scaleCtx) throw new Error("2D canvas context unavailable");
 
               encoder = new VideoEncoder({
                 output: (chunk, meta) => {
@@ -2128,7 +2135,13 @@ export function renderHomeHtml(siteName: string, origin: string): string {
                     lastEncodedTs = ts;
                     const keyFrame = encodedCount % 60 === 0;
                     encodedCount++;
-                    encoder.encode(frame, { keyFrame });
+                    scaleCtx.drawImage(frame, 0, 0, outW, outH);
+                    const outFrame = new VideoFrame(scaleCanvas, {
+                      timestamp: ts,
+                      duration: frame.duration || 33_333,
+                    });
+                    encoder.encode(outFrame, { keyFrame });
+                    outFrame.close();
                   }
                   frame.close();
                 },
