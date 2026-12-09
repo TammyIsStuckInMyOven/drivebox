@@ -337,14 +337,10 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
   const url = new URL(request.url);
   const { pathname } = url;
 
-  // 1. Minimal upload UI (COOP/COEP credentialless unlocks multi-threaded FFmpeg without blocking CDN assets)
+  // 1. Minimal upload UI
   if (request.method === "GET" && pathname === "/") {
     return new Response(renderHomeHtml(env.SITE_NAME || "drivebox", url.origin), {
-      headers: {
-        "Content-Type": "text/html; charset=utf-8",
-        "Cross-Origin-Opener-Policy": "same-origin",
-        "Cross-Origin-Embedder-Policy": "credentialless",
-      },
+      headers: { "Content-Type": "text/html; charset=utf-8" },
     });
   }
 

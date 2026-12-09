@@ -1753,18 +1753,10 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       trimToggleBtn.textContent = "close trimmer";
     };
 
-    function halfCpuThreads() {
-      const cores = navigator.hardwareConcurrency || 4;
-      return String(Math.max(2, Math.min(4, Math.floor(cores / 2))));
-    }
-
     async function loadFFmpeg() {
       if (ffmpegInstance) return ffmpegInstance;
       const base = "https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/umd";
-      const useMt = typeof SharedArrayBuffer !== "undefined";
-      const coreBase = useMt
-        ? "https://cdn.jsdelivr.net/npm/@ffmpeg/core-mt@0.12.6/dist/esm"
-        : "https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/esm";
+      const coreBase = "https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/esm";
       if (!window.FFmpegWASM) {
         await new Promise((resolve, reject) => {
           const s = document.createElement("script");
@@ -1782,15 +1774,11 @@ export function renderHomeHtml(siteName: string, origin: string): string {
         const buf = await res.arrayBuffer();
         return URL.createObjectURL(new Blob([buf], { type: mime }));
       }
-      const loadOpts = {
+      await ff.load({
         classWorkerURL: await toBlobURL(base + "/814.ffmpeg.js", "text/javascript"),
         coreURL: await toBlobURL(coreBase + "/ffmpeg-core.js", "text/javascript"),
         wasmURL: await toBlobURL(coreBase + "/ffmpeg-core.wasm", "application/wasm"),
-      };
-      if (useMt) {
-        loadOpts.workerURL = await toBlobURL(coreBase + "/ffmpeg-core.worker.js", "text/javascript");
-      }
-      await ff.load(loadOpts);
+      });
       ffmpegInstance = ff;
       return ff;
     }
@@ -1898,7 +1886,6 @@ export function renderHomeHtml(siteName: string, origin: string): string {
         const outName = "shrink_out.mp4";
         await ff.writeFile(inName, new Uint8Array(await file.arrayBuffer()));
         const code = await ff.exec([
-          "-threads", halfCpuThreads(),
           "-i", inName,
           "-c:v", "libx264",
           "-preset", "ultrafast",
@@ -2035,7 +2022,6 @@ export function renderHomeHtml(siteName: string, origin: string): string {
 
         const copyAudio = /\.(mp4|mov|m4v)$/i.test(ext);
         const args = [
-          "-threads", halfCpuThreads(),
           "-i", inName,
           "-c:v", "libx264",
           "-preset", "ultrafast",
