@@ -4,6 +4,7 @@ import {
   deleteFile,
   fetchFileStream,
   getFileMetadata,
+  getResumableUploadStatus,
   getStorageQuota,
   listFolderFiles,
   uploadFileDirectly,
@@ -252,15 +253,17 @@ function applySlugToFileName(origName: string, customSlug?: string): string {
   return clean.toLowerCase().endsWith(ext.toLowerCase()) ? clean : `${clean}${ext}`;
 }
 
-function randomSlug(length = 6): string {
+function slugFromBytes(bytes: Uint8Array): string {
   const chars = "abcdefghjkmnpqrstuvwxyz23456789";
-  const bytes = new Uint8Array(length);
-  crypto.getRandomValues(bytes);
   let out = "";
-  for (let i = 0; i < length; i++) {
-    out += chars[bytes[i] % chars.length];
+  for (const byte of bytes) {
+    out += chars[byte % chars.length];
   }
   return out;
+}
+
+function randomSlug(length = 6): string {
+  return slugFromBytes(crypto.getRandomValues(new Uint8Array(length)));
 }
 
 async function registerShortLink(
@@ -273,28 +276,30 @@ async function registerShortLink(
     customSlug?: string;
     expiry?: string;
     uploadedBy?: string;
+    retryable?: boolean;
   }
 ): Promise<{ slug: string; expiresAt?: number }> {
-  let slug = opts.customSlug ? sanitizeSlug(opts.customSlug) : "";
-  if (slug) {
-    const existing = await env.LINKS.get(`s:${slug}`);
-    if (existing) {
-      throw new Error(`Slug "${slug}" is already taken.`);
+  const customSlug = opts.customSlug ? sanitizeSlug(opts.customSlug) : "";
+  // A browser retry after a lost registration response should pick the same link.
+  const seed = opts.retryable && !customSlug
+    ? new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(opts.driveId)))
+    : null;
+  let slug = "";
+  let saved: LinkRecord | null = null;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const candidate = customSlug || (seed ? slugFromBytes(seed.subarray(0, 6 + attempt)) : randomSlug(attempt === 5 ? 8 : 6));
+    const existing = await env.LINKS.get<LinkRecord>(`s:${candidate}`, "json");
+    if (!existing || (opts.retryable && existing.driveId === opts.driveId && existing.uploadedBy === opts.uploadedBy)) {
+      slug = candidate;
+      saved = existing;
+      break;
     }
-  } else {
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const candidate = randomSlug(6);
-      const exists = await env.LINKS.get(`s:${candidate}`);
-      if (!exists) {
-        slug = candidate;
-        break;
-      }
-    }
-    if (!slug) slug = randomSlug(8);
+    if (customSlug) throw new Error(`Slug "${customSlug}" is already taken.`);
   }
+  if (!slug) throw new Error("Could not find an available link name. Try a custom slug.");
 
   const ttl = opts.expiry && EXPIRY_TTL[opts.expiry] ? EXPIRY_TTL[opts.expiry] : undefined;
-  const expiresAt = ttl ? Date.now() + ttl * 1000 : undefined;
+  const expiresAt = saved ? saved.expiresAt : ttl ? Date.now() + ttl * 1000 : undefined;
 
   const record: LinkRecord = {
     driveId: opts.driveId,
@@ -306,12 +311,13 @@ async function registerShortLink(
   };
 
   const putOpts = ttl ? { expirationTtl: ttl } : undefined;
-  await env.LINKS.put(`s:${slug}`, JSON.stringify(record), putOpts);
-  await env.LINKS.put(
-    `d:${opts.driveId}`,
-    JSON.stringify({ slug, expiresAt, uploadedBy: opts.uploadedBy }),
-    putOpts
-  );
+  if (!saved) await env.LINKS.put(`s:${slug}`, JSON.stringify(record), putOpts);
+  const reverseKey = `d:${opts.driveId}`;
+  const reverseRecord = JSON.stringify({ slug, expiresAt, uploadedBy: opts.uploadedBy });
+  if (!saved || await env.LINKS.get(reverseKey) !== reverseRecord) {
+    const reverseOpts = saved ? (expiresAt ? { expiration: Math.ceil(expiresAt / 1000) } : undefined) : putOpts;
+    await env.LINKS.put(reverseKey, reverseRecord, reverseOpts);
+  }
 
   return { slug, expiresAt };
 }
@@ -492,6 +498,10 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
     }
 
     const customSlug = String(formData.get("slug") || "").trim() || undefined;
+    const cleanSlug = customSlug && sanitizeSlug(customSlug);
+    if (cleanSlug && await env.LINKS.get(`s:${cleanSlug}`)) {
+      return new Response(`Slug "${cleanSlug}" is already taken.`, { status: 409 });
+    }
     const expiry = String(formData.get("expiry") || "").trim() || undefined;
     const postToFeed = String(formData.get("feed") || "") === "1";
     const feedTitle = String(formData.get("title") || "").trim().slice(0, 80);
@@ -623,7 +633,26 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
     return json({ uploadUrl });
   }
 
-  // 6. Register short KV link after large direct-to-Drive upload completes
+  // Check Drive's acknowledged byte count without relying on browser CORS exposing Range.
+  if (request.method === "POST" && pathname === "/api/upload-session/status") {
+    const auth = await authenticate(request, env);
+    if (!auth) return new Response("Unauthorized", { status: 401 });
+
+    const body = await request.json() as { uploadUrl?: string; size?: number };
+    if (typeof body.uploadUrl !== "string" || body.uploadUrl.length > 4096 || !URL.canParse(body.uploadUrl) ||
+        typeof body.size !== "number" || !Number.isSafeInteger(body.size) || body.size <= 0) {
+      return new Response("Invalid upload session or file size", { status: 400 });
+    }
+    try {
+      const status = await getResumableUploadStatus(body.uploadUrl, body.size);
+      if ("error" in status) return new Response(status.error, { status: status.status });
+      return json(status);
+    } catch {
+      return new Response("Could not check the Drive upload. Try again.", { status: 502 });
+    }
+  }
+
+  // Register a link after the browser finishes sending the file to Drive.
   if (request.method === "POST" && pathname === "/api/register-link") {
     const auth = await authenticate(request, env);
     if (!auth) return new Response("Unauthorized", { status: 401 });
@@ -651,25 +680,28 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
       customSlug: body.slug,
       expiry: body.expiry,
       uploadedBy: auth.label,
+      retryable: true,
     });
 
     if (body.feed) {
       const feed = await getFeedItems(env);
-      const nextFeed: FeedItem[] = [
-        {
-          driveId: body.driveId,
-          slug,
-          name,
-          title: (body.title || "").trim().slice(0, 80) || body.slug || slug,
-          mimeType: resolveMimeType(name, body.mimeType),
-          size: body.size,
-          sharedBy: auth.label,
-          sharedAt: Date.now(),
-          expiresAt,
-        },
-        ...feed.filter((x) => x.driveId !== body.driveId),
-      ];
-      await saveFeedItems(env, nextFeed);
+      if (!feed.some((item) => item.driveId === body.driveId && item.slug === slug)) {
+        const nextFeed: FeedItem[] = [
+          {
+            driveId: body.driveId,
+            slug,
+            name,
+            title: (body.title || "").trim().slice(0, 80) || body.slug || slug,
+            mimeType: resolveMimeType(name, body.mimeType),
+            size: body.size,
+            sharedBy: auth.label,
+            sharedAt: Date.now(),
+            expiresAt,
+          },
+          ...feed.filter((x) => x.driveId !== body.driveId),
+        ];
+        await saveFeedItems(env, nextFeed);
+      }
     }
 
     const directUrl = `${url.origin}/f/${slug}${extractExtension(name)}`;

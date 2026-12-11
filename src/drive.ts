@@ -23,6 +23,7 @@ export interface StorageQuota {
 }
 
 let cachedToken: { token: string; expiresAt: number } | null = null;
+const DRIVE_UPLOAD_ENDPOINT = "https://www.googleapis.com/upload/drive/v3/files";
 
 function cleanSecret(val: string | undefined): string {
   return (val || "").trim().replace(/^["']|["']$/g, "");
@@ -99,7 +100,7 @@ export async function createResumableUploadSession(
   }
 
   const res = await fetch(
-    "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,mimeType,size",
+    `${DRIVE_UPLOAD_ENDPOINT}?uploadType=resumable&fields=id,name,mimeType,size`,
     {
       method: "POST",
       headers,
@@ -120,6 +121,41 @@ export async function createResumableUploadSession(
     throw new Error("Google Drive did not return a resumable upload Location header");
   }
   return uploadUrl;
+}
+
+export async function getResumableUploadStatus(uploadUrl: string, size: number) {
+  const session = new URL(uploadUrl);
+  const endpoint = new URL(DRIVE_UPLOAD_ENDPOINT);
+  if (
+    session.origin !== endpoint.origin || session.pathname !== endpoint.pathname ||
+    session.username || session.password || !session.searchParams.get("upload_id")
+  ) {
+    return { error: "Invalid upload session", status: 400 } as const;
+  }
+
+  const res = await fetch(session, {
+    method: "PUT",
+    headers: { "Content-Range": `bytes */${size}` },
+    body: new Uint8Array(0),
+    redirect: "manual",
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (res.status === 308) {
+    const range = res.headers.get("Range");
+    const lastByte = range && /^bytes=0-(\d+)$/.exec(range)?.[1];
+    const offset = range === null ? 0 : lastByte ? Number(lastByte) + 1 : NaN;
+    if (Number.isSafeInteger(offset) && offset < size) return { offset };
+    return { error: "Drive returned an invalid upload position", status: 502 } as const;
+  }
+  if (res.status === 200 || res.status === 201) {
+    const file = await res.json() as DriveFileMeta;
+    if (typeof file?.id === "string" && file.id) return { file };
+    return { error: "Drive did not return the uploaded file", status: 502 } as const;
+  }
+  if (res.status === 404 || res.status === 410) {
+    return { error: "The Drive upload session expired", status: 410 } as const;
+  }
+  return { error: `Could not check the Drive upload (${res.status})`, status: 502 } as const;
 }
 
 export async function uploadFileDirectly(

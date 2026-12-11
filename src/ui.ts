@@ -909,7 +909,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       </div>
 
       <div class="progress-wrap" id="progWrap"><div class="progress-bar" id="progBar"></div></div>
-      <div class="status" id="status"></div>
+      <div class="status" id="status" role="status"></div>
 
       <div class="result" id="result">
         <a id="resultLink" href="#" target="_blank" rel="noreferrer"></a>
@@ -1043,6 +1043,11 @@ export function renderHomeHtml(siteName: string, origin: string): string {
     let activeRole = "friend";
     let allFiles = [];
     let stagedFiles = [];
+    let completedInBatch = 0;
+    let uploadRunning = false;
+    let pasteRunning = false;
+    let progressHideTimer;
+    const pendingDriveUploads = new WeakMap();
     let qualityChosen = false;
     let trimObjectUrl = null;
     let ffmpegInstance = null;
@@ -1132,7 +1137,8 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       resultLink.textContent = url;
       resultEl.style.display = "flex";
       setStatus("Uploaded.");
-      navigator.clipboard.writeText(url)
+      copyBtn.textContent = "copy";
+      navigator.clipboard?.writeText(url)
         .then(() => { copyBtn.textContent = "copied"; })
         .catch(() => { copyBtn.textContent = "copy"; });
     }
@@ -1692,6 +1698,9 @@ export function renderHomeHtml(siteName: string, origin: string): string {
     };
 
     lockBtn.onclick = () => {
+      if (uploadRunning) return;
+      clearStagedBtn.onclick();
+      resultEl.style.display = "none";
       activePass = "";
       activeRole = "friend";
       allFiles = [];
@@ -1916,6 +1925,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       uploadPrivateBtn.disabled = true;
       uploadFeedBtn.disabled = true;
       setStatus("Loading compressor (first time takes ~3s)...");
+      clearTimeout(progressHideTimer);
       progWrap.style.display = "block";
       progBar.style.width = "0%";
 
@@ -1981,7 +1991,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
         trimToggleBtn.disabled = false;
         uploadPrivateBtn.disabled = false;
         uploadFeedBtn.disabled = false;
-        setTimeout(() => { progWrap.style.display = "none"; }, 600);
+        hideProgressSoon();
       }
     };
 
@@ -2309,6 +2319,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
       compressChoiceBtn.disabled = true;
       trimToggleBtn.disabled = true;
       setStatus("(=^･ω･^=) starting GPU 1080p30 compressor...");
+      clearTimeout(progressHideTimer);
       progWrap.style.display = "block";
       progBar.style.width = "0%";
 
@@ -2406,7 +2417,7 @@ export function renderHomeHtml(siteName: string, origin: string): string {
         keepQualityBtn.disabled = false;
         compressChoiceBtn.disabled = false;
         trimToggleBtn.disabled = false;
-        setTimeout(() => { progWrap.style.display = "none"; }, 600);
+        hideProgressSoon();
       }
     };
 
@@ -2443,8 +2454,10 @@ export function renderHomeHtml(siteName: string, origin: string): string {
     }
 
     function stageFiles(files) {
+      if (uploadRunning) return;
       closeTrimmer();
       stagedFiles = Array.from(files);
+      completedInBatch = 0;
       qualityChosen = false;
       setStatus("");
       resultEl.style.display = "none";
@@ -2455,14 +2468,177 @@ export function renderHomeHtml(siteName: string, origin: string): string {
     }
 
     clearStagedBtn.onclick = () => {
+      if (uploadRunning) return;
       stagedFiles = [];
+      completedInBatch = 0;
       qualityChosen = false;
       updateStagedUI();
       setStatus("");
     };
 
-    async function uploadFile(file, postToFeed) {
-      if (!activePass) return;
+    function hideProgressSoon() {
+      clearTimeout(progressHideTimer);
+      progressHideTimer = setTimeout(() => { progWrap.style.display = "none"; }, 600);
+    }
+
+    async function postUploadJson(path, body) {
+      const res = await fetch(path, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Passphrase": activePass,
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout?.(25000),
+      });
+      if (res.ok) return res.json();
+      const error = new Error(await res.text() || "Upload request failed (" + res.status + ")");
+      error.status = res.status;
+      throw error;
+    }
+
+    function sendUpload(method, url, body, headers, onProgress, onSent) {
+      return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open(method, url, true);
+        for (const [name, value] of Object.entries(headers)) xhr.setRequestHeader(name, value);
+
+        let idleTimer;
+        const armIdleTimer = (delay = 60000) => {
+          clearTimeout(idleTimer);
+          idleTimer = setTimeout(() => xhr.abort(), delay);
+        };
+        xhr.upload.onprogress = (event) => {
+          armIdleTimer();
+          if (event.lengthComputable) onProgress(event.loaded, event.total);
+        };
+        xhr.upload.onload = () => {
+          armIdleTimer(method === "POST" ? 120000 : 60000);
+          onSent?.();
+        };
+        xhr.onloadend = () => clearTimeout(idleTimer);
+        xhr.onerror = () => reject(new Error("Network error during upload"));
+        xhr.onabort = () => reject(new Error("Upload stalled"));
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            try {
+              resolve(JSON.parse(xhr.responseText));
+            } catch {
+              reject(new Error("Could not read the upload response"));
+            }
+            return;
+          }
+          const error = new Error(method === "POST" && xhr.responseText
+            ? xhr.responseText
+            : "Drive upload failed (" + xhr.status + ")");
+          error.status = xhr.status;
+          reject(error);
+        };
+        xhr.send(body);
+        armIdleTimer();
+      });
+    }
+
+    async function uploadToDrive(file, slug, mimeType, onProgress) {
+      let upload = pendingDriveUploads.get(file);
+      if (!upload || (!upload.file && upload.slug !== slug)) {
+        upload = { slug };
+        pendingDriveUploads.set(file, upload);
+      }
+      if (upload.file) return upload.file;
+
+      for (let attempt = 0; ; attempt++) {
+        let offset = 0;
+        try {
+          if (upload.url) {
+            const status = await postUploadJson("/api/upload-session/status", {
+              uploadUrl: upload.url,
+              size: file.size,
+            });
+            if (status.file) {
+              upload.file = status.file;
+              return upload.file;
+            }
+            offset = status.offset;
+            onProgress(offset);
+            setStatus(offset
+              ? "Resuming " + file.name + " from " + fmtSize(offset) + "..."
+              : "Retrying " + file.name + "...");
+          } else {
+            const session = await postUploadJson("/api/upload-session", {
+              name: file.name,
+              mimeType,
+              size: file.size,
+              slug: slug || undefined,
+            });
+            upload.url = session.uploadUrl;
+          }
+
+          const headers = { "Content-Type": mimeType };
+          if (offset > 0) headers["Content-Range"] = "bytes " + offset + "-" + (file.size - 1) + "/" + file.size;
+          const data = await sendUpload("PUT", upload.url, file.slice(offset), headers,
+            (loaded) => onProgress(offset + loaded));
+          if (!data?.id) throw new Error("Drive did not return the uploaded file");
+          upload.file = data;
+          return data;
+        } catch (err) {
+          if (err.status === 410) {
+            upload.url = null;
+            throw new Error("The Drive upload session expired. Retry to start a new upload.");
+          }
+          const retryable = !err.status || [308, 404, 408, 429].includes(err.status) || err.status >= 500;
+          if (!upload.url || !retryable || attempt >= 3) throw err;
+          setStatus("Upload interrupted. Reconnecting...");
+          await new Promise((resolve) => setTimeout(resolve, 750 * 2 ** attempt));
+        }
+      }
+    }
+
+    async function uploadFile(file, customSlug, expiry, postToFeed) {
+      setStatus("Uploading " + file.name + " (" + fmtSize(file.size) + ")...");
+      progBar.style.width = "0%";
+      const onProgress = (loaded) => {
+        progBar.style.width = Math.floor((loaded / file.size) * 100) + "%";
+      };
+
+      if (file.size > 20 * 1024 * 1024) {
+        const mimeType = file.type || "application/octet-stream";
+        const driveData = await uploadToDrive(file, customSlug, mimeType, onProgress);
+        progBar.style.width = "100%";
+        setStatus("Creating share link...");
+        const data = await postUploadJson("/api/register-link", {
+          driveId: driveData.id,
+          name: driveData.name || file.name,
+          mimeType: driveData.mimeType || mimeType,
+          size: driveData.size || String(file.size),
+          slug: customSlug || undefined,
+          expiry: expiry || undefined,
+          feed: postToFeed || undefined,
+          title: postToFeed ? customSlug : undefined,
+        });
+        return data.url;
+      }
+
+      const form = new FormData();
+      form.append("file", file);
+      if (customSlug) form.append("slug", customSlug);
+      if (expiry) form.append("expiry", expiry);
+      if (postToFeed) {
+        form.append("feed", "1");
+        form.append("title", customSlug);
+      }
+      const data = await sendUpload("POST", "/api/upload", form, { "X-Passphrase": activePass },
+        (loaded, total) => {
+          progBar.style.width = Math.floor((loaded / total) * 100) + "%";
+        }, () => {
+          progBar.style.width = "100%";
+          setStatus("Saving to Drive and creating share link...");
+        });
+      return data.url;
+    }
+
+    async function runStagedUpload(postToFeed) {
+      if (!activePass || !stagedFiles.length || uploadRunning || pasteRunning || uploadPrivateBtn.disabled) return;
       const customSlug = slugInput.value.trim();
       const expiry = expirySelect.value;
       if (postToFeed && !customSlug) {
@@ -2470,152 +2646,55 @@ export function renderHomeHtml(siteName: string, origin: string): string {
         slugInput.focus();
         setStatus("Add a slug / name to upload to the feed.", true);
         setTimeout(() => slugInput.classList.remove("err-border"), 1200);
-        return false;
-      }
-      const feedTitle = customSlug;
-
-      setStatus("Uploading " + file.name + " (" + fmtSize(file.size) + ")...");
-      progWrap.style.display = "block";
-      progBar.style.width = "0%";
-      resultEl.style.display = "none";
-
-      try {
-        let uploadedUrl = "";
-        if (file.size > 20 * 1024 * 1024) {
-          const initRes = await fetch("/api/upload-session", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "X-Passphrase": activePass,
-            },
-            body: JSON.stringify({
-              name: file.name,
-              mimeType: file.type || "application/octet-stream",
-              size: file.size,
-              slug: customSlug || undefined,
-            }),
-          });
-          if (!initRes.ok) {
-            const t = await initRes.text();
-            throw new Error(t || "Failed to start upload session");
-          }
-          const { uploadUrl } = await initRes.json();
-          const driveData = await new Promise((resolve, reject) => {
-            const xhr = new XMLHttpRequest();
-            xhr.open("PUT", uploadUrl, true);
-            xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
-            xhr.upload.onprogress = (e) => {
-              if (e.lengthComputable) {
-                progBar.style.width = Math.round((e.loaded / e.total) * 100) + "%";
-              }
-            };
-            xhr.onload = () => {
-              if (xhr.status >= 200 && xhr.status < 300) {
-                resolve(JSON.parse(xhr.responseText));
-              } else {
-                reject(new Error("Drive upload failed (" + xhr.status + ")"));
-              }
-            };
-            xhr.onerror = () => reject(new Error("Network error during upload"));
-            xhr.send(file);
-          });
-
-          const regRes = await fetch("/api/register-link", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "X-Passphrase": activePass,
-            },
-            body: JSON.stringify({
-              driveId: driveData.id,
-              name: driveData.name || file.name,
-              mimeType: driveData.mimeType || file.type || "application/octet-stream",
-              size: driveData.size || String(file.size),
-              slug: customSlug || undefined,
-              expiry: expiry || undefined,
-              feed: postToFeed || undefined,
-              title: feedTitle || undefined,
-            }),
-          });
-          if (!regRes.ok) throw new Error(await regRes.text());
-          const regData = await regRes.json();
-          uploadedUrl = regData.url;
-        } else {
-          const form = new FormData();
-          form.append("file", file);
-          if (customSlug) form.append("slug", customSlug);
-          if (expiry) form.append("expiry", expiry);
-          if (postToFeed) form.append("feed", "1");
-          if (feedTitle) form.append("title", feedTitle);
-          const data = await new Promise((resolve, reject) => {
-            const xhr = new XMLHttpRequest();
-            xhr.open("POST", "/api/upload", true);
-            xhr.setRequestHeader("X-Passphrase", activePass);
-            xhr.upload.onprogress = (e) => {
-              if (e.lengthComputable) {
-                progBar.style.width = Math.round((e.loaded / e.total) * 100) + "%";
-              }
-            };
-            xhr.onload = () => {
-              if (xhr.status >= 200 && xhr.status < 300) {
-                resolve(JSON.parse(xhr.responseText));
-              } else {
-                reject(new Error(xhr.responseText || "Upload failed (" + xhr.status + ")"));
-              }
-            };
-            xhr.onerror = () => reject(new Error("Network error"));
-            xhr.send(form);
-          });
-          uploadedUrl = data.url;
-        }
-
-        progBar.style.width = "100%";
-        slugInput.value = "";
-        showResult(uploadedUrl);
-        loadRecent();
-        if (postToFeed) loadFeed();
-        return true;
-      } catch (err) {
-        setStatus(err.message || "Upload failed", true);
-        return false;
-      } finally {
-        setTimeout(() => { progWrap.style.display = "none"; }, 600);
-      }
-    }
-
-    async function runStagedUpload(postToFeed) {
-      if (!stagedFiles.length) return;
-      if (postToFeed && !slugInput.value.trim()) {
-        slugInput.classList.add("err-border");
-        slugInput.focus();
-        setStatus("Add a slug / name to upload to the feed.", true);
-        setTimeout(() => slugInput.classList.remove("err-border"), 1200);
         return;
       }
-      uploadPrivateBtn.disabled = true;
-      uploadFeedBtn.disabled = true;
-      const toUpload = stagedFiles.slice();
-      let allOk = true;
-      for (const f of toUpload) {
-        const ok = await uploadFile(f, postToFeed);
-        if (!ok) {
-          allOk = false;
-          break;
+      const controls = [uploadPrivateBtn, uploadFeedBtn, clearStagedBtn, trimToggleBtn, applyTrimBtn,
+        shrinkBtn, remuxBtn, slugInput, expirySelect, fileInput, pasteSubmitBtn, lockBtn];
+      uploadRunning = true;
+      for (const control of controls) control.disabled = true;
+      closeTrimmer();
+      clearTimeout(progressHideTimer);
+      progWrap.style.display = "block";
+      resultEl.style.display = "none";
+      let lastUrl;
+      let uploadError;
+      try {
+        while (stagedFiles.length) {
+          const suffix = "-" + (completedInBatch + 1);
+          const slug = completedInBatch === 0
+            ? customSlug
+            : postToFeed ? customSlug.slice(0, 48 - suffix.length) + suffix : "";
+          const file = stagedFiles[0];
+          lastUrl = await uploadFile(file, slug, expiry, postToFeed);
+          stagedFiles.shift();
+          pendingDriveUploads.delete(file);
+          completedInBatch++;
+          qualityChosen = true;
+          updateStagedUI();
         }
+        slugInput.value = "";
+        completedInBatch = 0;
+      } catch (err) {
+        uploadError = err;
+      } finally {
+        uploadRunning = false;
+        for (const control of controls) control.disabled = false;
+        hideProgressSoon();
       }
-      if (allOk) {
-        stagedFiles = [];
-        updateStagedUI();
+      if (lastUrl) {
+        showResult(lastUrl);
+        loadRecent();
+        if (postToFeed) loadFeed();
       }
-      uploadPrivateBtn.disabled = false;
-      uploadFeedBtn.disabled = false;
+      if (uploadError) setStatus((uploadError.message || "Upload failed") + " Retry the remaining files.", true);
     }
-
     uploadPrivateBtn.onclick = () => runStagedUpload(false);
     uploadFeedBtn.onclick = () => runStagedUpload(true);
 
     async function uploadPaste(text, filename) {
-      if (!activePass || !text.trim()) return;
+      if (uploadRunning || pasteRunning || !activePass || !text.trim()) return;
+      pasteRunning = true;
+      pasteSubmitBtn.disabled = true;
       setStatus("Uploading text...");
       resultEl.style.display = "none";
       try {
@@ -2643,6 +2722,9 @@ export function renderHomeHtml(siteName: string, origin: string): string {
         loadRecent();
       } catch (err) {
         setStatus(err.message || "Paste upload failed", true);
+      } finally {
+        pasteRunning = false;
+        pasteSubmitBtn.disabled = false;
       }
     }
 
